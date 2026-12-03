@@ -18,6 +18,8 @@ from worker.trackid_hydrate.hydrate import (
     _trim_deezer,
     append_checkpoint,
     assemble_bundle,
+    beatport_credentials_missing,
+    beatport_env_flags,
     build_claim_query,
     build_driver_rows,
     build_release_query,
@@ -514,3 +516,28 @@ def test_detail_fetcher_network_error_returns_none():
 
     f = DetailFetcher(6.0, getter=getter, sleep=lambda _s: None)
     assert f.fetch("s") is None
+
+
+# ── E3: Beatport credentials passthrough ──
+
+
+def test_beatport_env_flags_forward_names_never_values():
+    flags = beatport_env_flags()
+    assert flags == [
+        "-e", "BEATPORT_USERNAME",
+        "-e", "BEATPORT_PASSWORD",
+        "-e", "BEATPORT_DAILY_REQUEST_CAP",
+    ]
+    # name-only form: Docker copies the value from the environment, so the secret
+    # never lands in the command line.
+    assert not any("=" in f for f in flags)
+
+
+def test_beatport_credentials_missing():
+    assert beatport_credentials_missing({}) == ["BEATPORT_USERNAME", "BEATPORT_PASSWORD"]
+    assert beatport_credentials_missing(
+        {"BEATPORT_USERNAME": "u", "BEATPORT_PASSWORD": "  "}
+    ) == ["BEATPORT_PASSWORD"]
+    assert beatport_credentials_missing(
+        {"BEATPORT_USERNAME": "u", "BEATPORT_PASSWORD": "p"}
+    ) == []

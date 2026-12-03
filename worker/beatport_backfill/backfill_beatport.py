@@ -1,8 +1,15 @@
 #!/usr/bin/env python
 """L1a — local Beatport backfill orchestrator. Runs on the HOST (Windows PC), stdlib only.
 
-Drains the Beatport enrichment backlog from the operator's RESIDENTIAL IP, in
-parallel with the VPS's hourly Beatport drain, to burn it down faster. Twin of the
+Drains the Beatport enrichment backlog from the operator's PC, alongside the VPS's
+hourly Beatport drain. Since E3 (2026-12) the reused server code calls the
+authenticated Beatport API v4 instead of scraping HTML: the limiting resource is the
+Beatport ACCOUNT (its token, its quota) — SHARED with the VPS drain — not the source
+IP any more. Run it with the VPS drain paused or at a low rate (``--rate``). The
+account credentials ``BEATPORT_USERNAME`` / ``BEATPORT_PASSWORD`` (+ optional
+``BEATPORT_DAILY_REQUEST_CAP``) are read from this process's environment and
+forwarded to the container BY NAME (never on the command line, never in a file).
+``--check-auth`` verifies them (token + one ``/my/account`` call) before a salvo. Twin of the
 C9.a embedding tool (``worker/embedding_backfill/``): same SSH/psql channel, same
 dry-run/apply + checkpoint + salvo-relaunchable shape, same container-driven compute.
 The difference: this tool ONLY scrapes + validates (in the container) and produces
@@ -31,13 +38,16 @@ The three steps:
               ``--shard`` to avoid overlap — a daytime unsharded run already
               measured ~80% ``already_linked`` waste.
   2. SCRAPE — ``docker run`` the driver in the PROD server image (beatport/ +
-              workers/ + curl_cffi), passing the L1b rate knob ``BEATPORT_RATE``
-              (``--rate``, default a prudent 4 rps under the probed 6 rps ceiling)
+              workers/), passing the L1b rate knob ``BEATPORT_RATE``
+              (``--rate``, default a prudent 1 rps — the account quota is shared)
               AND ``BEATPORT_CONCURRENCY`` (``--concurrency``, default 6) via ``-e``.
               The driver scrapes titles CONCURRENTLY bounded by that semaphore (it
               was latency-bound sequentially, ~1.6 rps); the same env value pins the
               rate limiter's beatport semaphore so it doesn't bind requests to its
               prod default of 2. Produces ``matches.ndjson`` on the L1b contract.
+              A run-wide Beatport stop (429 / no token / daily cap) makes the
+              driver exit with ``STOP_EXIT_CODE``: the partial NDJSON is still
+              imported, then the chunk loop STOPS (no next chunk).
   3. APPLY  — pipe ``matches.ndjson`` over ssh stdin to the OPS import script,
               propagating ``--apply``. In dry-run (default) the OPS script is
               invoked WITHOUT ``--apply`` (it runs the enrichment code, prints its
@@ -106,16 +116,49 @@ PRIORITY_BASELINE = 75
 # CSV column contract passed to the container driver (to_analyze.csv).
 CANDIDATE_FIELDS = ["id", "title", "isrc", "flat_artist", "m2m_artists"]
 
-# Default residential-IP scrape rate: the probe proved 6 rps sustained (0×403),
-# but we keep a margin below it. Tunable per run via --rate; passed to the
-# container as BEATPORT_RATE (the L1b knob).
-DEFAULT_RATE = 4.0
+# Default request rate. The old 4 rps rested on the residential-IP probe (HTML
+# scraping, obsolete since E3); with the API v4 the quota belongs to the ACCOUNT,
+# shared with the VPS drain (0.66 rps), and the daily cap is NOT enforced in the
+# Redis-less local container — so the default stays prudent. Tunable per run via
+# --rate; passed to the container as BEATPORT_RATE (the L1b knob).
+DEFAULT_RATE = 1.0
+
+# Exit code of scrape_driver.py when a run-wide Beatport stop hit (mirror of
+# scrape_driver.STOP_EXIT_CODE — the host does not import the driver).
+STOP_EXIT_CODE = 3
+
+# E3 — Beatport API v4 credentials, forwarded to the container by NAME only
+# (``docker run -e NAME`` copies the value from this process's environment), so the
+# secret never appears in a command line, a file or a log.
+BEATPORT_PASSTHROUGH_ENV = (
+    "BEATPORT_USERNAME",
+    "BEATPORT_PASSWORD",
+    "BEATPORT_DAILY_REQUEST_CAP",
+)
 
 # Default title-level concurrency: passed to the container as BEATPORT_CONCURRENCY,
 # read by BOTH the driver's own semaphore AND the rate limiter's beatport semaphore
 # — they MUST agree, else the smaller binds. Always posted (never left at the rate
 # limiter's prod default of 2) so the concurrent driver can actually parallelise.
 DEFAULT_CONCURRENCY = 6
+
+
+def beatport_env_flags():
+    """``docker run`` flags forwarding the Beatport credentials by name (no value)."""
+    flags = []
+    for name in BEATPORT_PASSTHROUGH_ENV:
+        flags += ["-e", name]
+    return flags
+
+
+def beatport_credentials_missing(environ=None):
+    """Names of the REQUIRED Beatport credentials absent from ``environ``."""
+    environ = os.environ if environ is None else environ
+    return [
+        name
+        for name in ("BEATPORT_USERNAME", "BEATPORT_PASSWORD")
+        if not (environ.get(name) or "").strip()
+    ]
 
 
 def parse_shard(spec):
@@ -365,8 +408,14 @@ def _docker_build():
     )
 
 
-def _docker_scrape(workdir, rate, concurrency=None, max_403=None):
+def _docker_scrape(workdir, rate, concurrency=None, max_403=None, runner=None):
     """Run scrape_driver.py in the container over <workdir>/to_analyze.csv.
+
+    Returns True when the driver stopped on a run-wide Beatport condition
+    (exit code ``STOP_EXIT_CODE``: rate limited / no token / daily cap) — its
+    partial NDJSON is valid and must still be imported, but no further chunk may
+    start. Any other non-zero exit raises ``CalledProcessError`` as before.
+    ``runner`` (``subprocess.run`` by default) is injectable for tests.
 
     BEATPORT_CONCURRENCY is ALWAYS posted (defaulting to DEFAULT_CONCURRENCY): the
     driver's title-level semaphore AND the rate limiter's beatport semaphore both
@@ -389,18 +438,41 @@ def _docker_scrape(workdir, rate, concurrency=None, max_403=None):
     ]
     if max_403:
         env_flags += ["-e", f"BEATPORT_MAX_CONSECUTIVE_403={max_403}"]
-    subprocess.run(
+    env_flags += beatport_env_flags()
+    cmd = [
+        "docker", "run", "--rm",
+        "-v", f"{workdir}:/work",
+        *env_flags,
+        IMAGE,
+        "python", "/work/scrape_driver.py",
+        "--csv", "/work/to_analyze.csv",
+        "--out", "/work/matches.ndjson",
+    ]
+    proc = (runner or subprocess.run)(cmd, check=False)
+    if proc.returncode == STOP_EXIT_CODE:
+        return True
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, cmd)
+    return False
+
+
+def _docker_check_auth():
+    """Verify the Beatport account from the container: reuse the server OPS script
+    ``scripts/beatport_auth.py --check`` VERBATIM (token + one ``/my/account``
+    call, masked username, no secret printed). Redis points at a closed port, so
+    beatport.auth falls back to its in-memory store. Returns the exit code."""
+    proc = subprocess.run(
         [
             "docker", "run", "--rm",
-            "-v", f"{workdir}:/work",
-            *env_flags,
+            "-e", "REDIS_URL=redis://127.0.0.1:1/0",
+            *beatport_env_flags(),
+            "-w", "/app",
             IMAGE,
-            "python", "/work/scrape_driver.py",
-            "--csv", "/work/to_analyze.csv",
-            "--out", "/work/matches.ndjson",
+            "python", "scripts/beatport_auth.py", "--check",
         ],
-        check=True,
+        check=False,
     )
+    return proc.returncode
 
 
 def _write_csv(path, rows, fieldnames):
@@ -415,6 +487,19 @@ def main(args):
     os.makedirs(workdir, exist_ok=True)
     checkpoint_path = os.path.join(workdir, CHECKPOINT_FILE)
     matches_path = os.path.join(workdir, "matches.ndjson")
+
+    if args.check_auth or not args.reuse_matches:
+        missing = beatport_credentials_missing()
+        if missing:
+            sys.exit(
+                f"[auth] {', '.join(missing)} not set in this shell's environment — "
+                "the Beatport API v4 needs the dedicated account's USERNAME (not the "
+                "e-mail) and password. Export them first (see README)."
+            )
+
+    if args.check_auth:
+        _docker_build()
+        sys.exit(_docker_check_auth())
 
     if args.reuse_matches:
         if not os.path.exists(matches_path):
@@ -464,11 +549,19 @@ def main(args):
         _write_csv(
             os.path.join(workdir, "to_analyze.csv"), batch, CANDIDATE_FIELDS
         )
-        _docker_scrape(workdir, args.rate, args.concurrency, args.max_403)
+        stopped = _docker_scrape(workdir, args.rate, args.concurrency, args.max_403)
         if not os.path.exists(matches_path):
             sys.exit(f"[scrape] the container produced no {matches_path}")
         with open(matches_path, encoding="utf-8") as f:
             apply_or_plan(f.read(), args.apply, checkpoint_path)
+        if stopped:
+            # Rate limited / no token / daily cap: the next chunk would fail the same
+            # way (or hammer the shared account). Un-scraped rows stay fresh (E1).
+            sys.exit(
+                "\n[stop] Beatport stopped the salvo (see the driver's STOP line). "
+                "This chunk's partial matches were processed; the remaining rows "
+                "stay fresh. Fix the cause, then re-run."
+            )
     print(f"\n[done] processed {total} candidate(s) in chunks of {chunk}.")
 
 
@@ -528,9 +621,10 @@ if __name__ == "__main__":
         "--rate",
         type=float,
         default=DEFAULT_RATE,
-        help=f"residential-IP scrape rate in req/s, passed to the container as the "
-        f"L1b BEATPORT_RATE knob (default {DEFAULT_RATE}; the probe proved 6 rps "
-        "sustained with 0x403, keep a margin). NEVER raise the PROD rate.",
+        help=f"Beatport API request rate in req/s, passed to the container as the "
+        f"L1b BEATPORT_RATE knob (default {DEFAULT_RATE}). The account quota is "
+        "SHARED with the VPS drain: keep it low, or pause the VPS drain. NEVER raise "
+        "the PROD rate.",
     )
     parser.add_argument(
         "--concurrency",
@@ -539,9 +633,7 @@ if __name__ == "__main__":
         help=f"BEATPORT_CONCURRENCY for the container (default {DEFAULT_CONCURRENCY}): "
         "the driver scrapes titles CONCURRENTLY bounded by this, and the rate limiter "
         "uses the same value for its beatport semaphore — the token bucket (--rate) "
-        "still caps the total request rate. NB: the shared curl_cffi executor in the "
-        "prod image caps in-flight Beatport requests at 2, so raising this past ~4 "
-        "may not add throughput without a server-side change.",
+        "still caps the total request rate.",
     )
     parser.add_argument(
         "--max-403",
@@ -556,6 +648,14 @@ if __name__ == "__main__":
         default=DEFAULT_WORKDIR,
         help="working directory for CSVs + NDJSON + checkpoint "
         "(default: <package>/data)",
+    )
+    parser.add_argument(
+        "--check-auth",
+        dest="check_auth",
+        action="store_true",
+        help="only verify the Beatport account (build the image, get a token, one "
+        "GET /my/account through server/api/scripts/beatport_auth.py --check), then "
+        "exit 0/1. No pull, no scrape, no prod access.",
     )
     parser.add_argument(
         "--reuse-matches",

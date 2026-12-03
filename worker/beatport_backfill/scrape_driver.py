@@ -23,11 +23,24 @@ raises ``BeatportHTTPError`` on ANY non-200, so we reclassify by status:
     isn't in Beatport's electronic-music catalogue — a genuine "no match", not an
     outage. We emit a ``not_found`` line (which the import marks searched, correct
     E1 behaviour) so the row doesn't stay fresh and re-404 forever.
-  * 403 / 429 / 5xx (and any network error / other exception) → OUTAGE: emit
+  * 403 / 5xx (and any network error / other exception) → OUTAGE: emit
     NOTHING for that row — the line is simply absent from the NDJSON, so the row
     stays fresh (``beatport_searched_at`` untouched) and is re-tried on a later run.
 
 Only a clean ``found`` / ``not_found`` outcome is written; outages are logged/skipped.
+
+RUN-WIDE STOP (E3, API v4): since the HTML scraping died behind Cloudflare, the reused
+server code calls the authenticated Beatport API v4 (token from the account
+credentials ``BEATPORT_USERNAME``/``BEATPORT_PASSWORD``, posted by the host
+orchestrator). Three ``BeatportHTTPError`` subclasses are not per-row outages but
+conditions that will hit EVERY following row: ``BeatportRateLimited`` (429 — the API
+asked us to back off), ``BeatportAuthUnavailable`` (no usable token) and
+``BeatportDailyCapReached``. On the first one the salvo STOPS cleanly: nothing is
+emitted for that row (E1: it stays fresh), a shared ``aborted`` flag makes every
+remaining row skip without a call, the ``stopped`` counter + ``stop_reason`` say why,
+and the driver exits with ``STOP_EXIT_CODE`` (3) so the host orchestrator imports the
+partial NDJSON and does NOT start the next chunk. Never a retry loop. Any other
+``BeatportHTTPError`` keeps the historical 404 / outage handling below.
 
 CONCURRENCY: rows are scraped CONCURRENTLY, bounded by ``BEATPORT_CONCURRENCY``
 (env, default 6) through an ``asyncio.Semaphore`` + one ``asyncio.gather`` over all
@@ -82,6 +95,25 @@ print = functools.partial(print, flush=True)  # noqa: A001
 MAX_403_BUDGET = int(os.environ.get("BEATPORT_MAX_CONSECUTIVE_403", "5"))
 
 
+# Exit code of a salvo stopped by a run-wide Beatport condition (rate limited, auth
+# unavailable, daily cap). The host orchestrator imports the partial NDJSON then stops
+# its chunk loop instead of hammering the account with the next chunk.
+STOP_EXIT_CODE = 3
+
+
+def beatport_stop_reason(exc):
+    """The run-wide stop reason of a Beatport error, or None for any other error.
+
+    Duck-typed on the class hierarchy (``BeatportStopError`` and its three subclasses
+    in ``workers.async_http``) so it is testable on the host without the server code.
+    Returns the subclass ``reason`` (``rate_limited`` / ``auth_unavailable`` /
+    ``daily_cap``).
+    """
+    if any(cls.__name__ == "BeatportStopError" for cls in type(exc).__mro__):
+        return getattr(exc, "reason", None) or "stopped"
+    return None
+
+
 def classify_beatport_error(status_code):
     """Map a ``BeatportHTTPError`` status to a driver outcome.
 
@@ -91,6 +123,15 @@ def classify_beatport_error(status_code):
     outage that must leave the row fresh for a later re-scan.
     """
     return "not_found" if status_code == 404 else "outage"
+
+
+# Operator hint printed when a salvo stops (French: operator-facing message).
+STOP_HINTS = {
+    "rate_limited": "Beatport a répondu 429 : baisser --rate et relancer plus tard.",
+    "auth_unavailable": "aucun jeton Beatport : vérifier BEATPORT_USERNAME / "
+    "BEATPORT_PASSWORD (backfill_beatport.py --check-auth).",
+    "daily_cap": "plafond BEATPORT_DAILY_REQUEST_CAP atteint : relancer demain.",
+}
 
 
 def _match_artist(row):
@@ -122,7 +163,15 @@ async def _scrape(csv_path, out_path):
         rows = list(csv.DictReader(f))
 
     total = len(rows)
-    counts = {"found": 0, "not_found": 0, "outage": 0, "error": 0, "aborted": False}
+    counts = {
+        "found": 0,
+        "not_found": 0,
+        "outage": 0,
+        "error": 0,
+        "stopped": 0,
+        "stop_reason": None,
+        "aborted": False,
+    }
     # Title-level concurrency: MUST match the rate limiter's beatport semaphore
     # (both read BEATPORT_CONCURRENCY) so neither silently binds the other.
     concurrency = int(os.environ.get("BEATPORT_CONCURRENCY", "6"))
@@ -152,7 +201,20 @@ async def _scrape(csv_path, out_path):
                             pool, title, _match_artist(row), isrc, rcache=None
                         )
                     except BeatportHTTPError as e:
-                        if classify_beatport_error(e.status_code) == "not_found":
+                        reason = beatport_stop_reason(e)
+                        if reason:
+                            # Run-wide stop: emit nothing (row stays fresh, E1) and
+                            # make every remaining row skip without calling Beatport.
+                            counts["stopped"] += 1
+                            if not counts["aborted"]:
+                                counts["aborted"] = True
+                                counts["stop_reason"] = reason
+                                print(
+                                    f"  STOP: Beatport {reason} "
+                                    f"({type(e).__name__}); remaining rows left "
+                                    "un-scraped and fresh."
+                                )
+                        elif classify_beatport_error(e.status_code) == "not_found":
                             # A 404 is the release fallback saying "not on Beatport"
                             # (not in its electronic catalogue), NOT a panne: emit a
                             # not_found line so the import marks it searched (E1) and
@@ -160,7 +222,7 @@ async def _scrape(csv_path, out_path):
                             rec = {"catalog_id": cid, "status": "not_found", "bp_track": None}
                             counts["not_found"] += 1
                         else:
-                            # Outage (403 / 429 / 5xx), NOT an attempt: emit nothing,
+                            # Outage (403 / 5xx), NOT an attempt: emit nothing,
                             # leave the row fresh for a later re-scan.
                             counts["outage"] += 1
                             if e.status_code == 403:
@@ -198,6 +260,7 @@ async def _scrape(csv_path, out_path):
                             f"[beatport-scrape] {done}/{total} "
                             f"found={counts['found']} not_found={counts['not_found']} "
                             f"outage={counts['outage']} error={counts['error']} "
+                            f"stopped={counts['stopped']} "
                             f"elapsed={time.monotonic() - t0:.0f}s"
                         )
 
@@ -219,8 +282,15 @@ def main():
     print(
         f"[beatport-scrape] done: found={counts['found']} "
         f"not_found={counts['not_found']} outage={counts['outage']} "
-        f"error={counts['error']} aborted={counts['aborted']}"
+        f"error={counts['error']} stopped={counts['stopped']} "
+        f"aborted={counts['aborted']}"
     )
+    if counts["stop_reason"]:
+        print(
+            f"[beatport-scrape] STOPPED: {counts['stop_reason']} — "
+            + STOP_HINTS.get(counts["stop_reason"], "see the logs above.")
+        )
+        sys.exit(STOP_EXIT_CODE)
 
 
 if __name__ == "__main__":

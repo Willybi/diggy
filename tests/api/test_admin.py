@@ -429,3 +429,35 @@ class TestAuditLog:
         assert r.status_code == 403
 
 
+
+
+
+class TestEnrichSingleBeatportAuthDown:
+    """E3 — no usable Beatport token must surface as a French 503, not a 500."""
+
+    async def test_auth_error_maps_to_503(self, admin_client, monkeypatch):
+        from beatport.auth import BeatportAuthError
+        from services import artist_service
+
+        async def _raise(*args, **kwargs):
+            raise BeatportAuthError("login refused")
+
+        monkeypatch.setattr(artist_service, "enrich_single_beatport", _raise)
+
+        r = await admin_client.post("/api/admin/enrich-beatport/1")
+        assert r.status_code == 503
+        assert r.json()["detail"] == (
+            "Beatport indisponible : authentification impossible, "
+            "voir l'onglet Observabilité"
+        )
+
+    async def test_lookup_error_still_404(self, admin_client, monkeypatch):
+        from services import artist_service
+
+        async def _raise(*args, **kwargs):
+            raise LookupError("Track not found")
+
+        monkeypatch.setattr(artist_service, "enrich_single_beatport", _raise)
+
+        r = await admin_client.post("/api/admin/enrich-beatport/1")
+        assert r.status_code == 404

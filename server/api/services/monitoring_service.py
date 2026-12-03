@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +84,8 @@ async def get_backlog_series(db: AsyncSession, since: datetime) -> list[dict]:
 async def get_throughput_series(db: AsyncSession, since: datetime) -> list[dict]:
     """Aggregate crawl_logs since ``since`` by (day, task_type, source).
 
-    Per group: run count, error-run count (status='error'), summed
+    Per group: run count, error-run count (status='error'), degraded-run
+    count (status='degraded', E3 L3 — counted APART from errors), summed
     enriched/not_found/merged (from the ``stats`` JSON), average + max
     duration_ms, and the derived hit-rate enriched/(enriched+not_found).
     Aggregated in Python — no JSON SQL operator (dialect-neutral). Only the
@@ -121,6 +123,7 @@ async def get_throughput_series(db: AsyncSession, since: datetime) -> list[dict]
                 "source": log.source,
                 "runs": 0,
                 "errors": 0,
+                "degraded": 0,
                 "enriched": 0,
                 "not_found": 0,
                 "merged": 0,
@@ -131,6 +134,8 @@ async def get_throughput_series(db: AsyncSession, since: datetime) -> list[dict]
         acc["runs"] += 1
         if log.status == "error":
             acc["errors"] += 1
+        elif log.status == "degraded":
+            acc["degraded"] += 1
         stats = log.stats or {}
         acc["enriched"] += _as_int(stats.get("enriched"))
         acc["not_found"] += _as_int(stats.get("not_found"))
@@ -154,6 +159,7 @@ async def get_throughput_series(db: AsyncSession, since: datetime) -> list[dict]
                 "source": acc["source"],
                 "runs": acc["runs"],
                 "errors": acc["errors"],
+                "degraded": acc["degraded"],
                 "enriched": acc["enriched"],
                 "not_found": acc["not_found"],
                 "merged": acc["merged"],
@@ -289,6 +295,98 @@ async def get_current_status(db: AsyncSession) -> dict:
         "latest_snapshot": latest_snapshot,
         "snapshot_stale": snapshot_stale,
         "snapshot_age_seconds": snapshot_age_seconds,
+    }
+
+
+def _read_beatport_auth_status() -> dict:
+    """Sync ``beatport.auth`` status (epochs already converted to ISO). Module
+    level so tests can swap it; it touches Redis synchronously."""
+    from beatport.auth import get_auth
+
+    return get_auth().status()
+
+
+async def _beatport_auth_status() -> dict | None:
+    """Auth health off the event loop; None when it cannot be read."""
+    try:
+        return await run_in_threadpool(_read_beatport_auth_status)
+    except Exception:
+        logger.warning("Beatport auth status unavailable", exc_info=True)
+        return None
+
+
+async def get_beatport_health(db: AsyncSession, redis) -> dict:
+    """Beatport drain health for the admin (E3 L3).
+
+    ``auth`` = token/login state; ``calls_today`` = API calls counted today
+    (UTC) against ``daily_cap``; ``last_24h`` = the drain runs of the last 24 h
+    (aborted = stopped by a run-wide condition, degraded = recorded so);
+    ``match_rate_7d`` = enriched / total over the 7-day finished runs (None
+    without data). Redis reads fail open (null). One crawl_logs query, awaited
+    on its own (never gathered on the shared session).
+    """
+    from models import CrawlLog
+    from workers.async_http import BEATPORT_DAILY_KEY, _beatport_daily_cap
+
+    auth = await _beatport_auth_status()
+
+    calls_today = None
+    if redis is not None:
+        try:
+            day = datetime.now(timezone.utc).strftime("%Y%m%d")
+            raw = await redis.get(BEATPORT_DAILY_KEY.format(day=day))
+            calls_today = int(raw) if raw is not None else 0
+        except Exception:
+            logger.warning("Beatport daily call counter unavailable", exc_info=True)
+
+    now = datetime.now(timezone.utc)
+    day_ago = now - timedelta(hours=24)
+    rows = (
+        await db.execute(
+            select(CrawlLog.started_at, CrawlLog.status, CrawlLog.stats).where(
+                CrawlLog.task_type == "enrich_beatport",
+                CrawlLog.started_at >= now - timedelta(days=7),
+            )
+        )
+    ).all()
+
+    last_24h = {
+        "runs": 0,
+        "total": 0,
+        "enriched": 0,
+        "not_found": 0,
+        "errors": 0,
+        "aborted_runs": 0,
+        "degraded_runs": 0,
+    }
+    week_total = week_enriched = 0
+    for started_at, status, stats in rows:
+        stats = stats if isinstance(stats, dict) else {}
+        if status in ("success", "degraded"):
+            week_total += _as_int(stats.get("total"))
+            week_enriched += _as_int(stats.get("enriched"))
+        if started_at is None:
+            continue
+        if started_at.tzinfo is None:  # naive under SQLite
+            started_at = started_at.replace(tzinfo=timezone.utc)
+        if started_at < day_ago:
+            continue
+        last_24h["runs"] += 1
+        for key in ("total", "enriched", "not_found", "errors"):
+            last_24h[key] += _as_int(stats.get(key))
+        if stats.get("aborted_reason"):
+            last_24h["aborted_runs"] += 1
+        if status == "degraded":
+            last_24h["degraded_runs"] += 1
+
+    return {
+        "auth": auth,
+        "calls_today": calls_today,
+        "daily_cap": _beatport_daily_cap(),
+        "last_24h": last_24h,
+        "match_rate_7d": (
+            round(week_enriched / week_total, 4) if week_total else None
+        ),
     }
 
 

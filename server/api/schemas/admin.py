@@ -171,6 +171,10 @@ class ThroughputItem(BaseModel):
     source: str | None = None
     runs: int
     errors: int
+    # E3 L3 — runs recorded "degraded" (finished, but mostly failing or aborted
+    # by a run-wide stop), counted apart from errors. Default for old cached
+    # series bodies that predate the key.
+    degraded: int = 0
     enriched: int
     not_found: int
     merged: int
@@ -205,12 +209,35 @@ class IntegrityCounters(BaseModel):
     missing_m2m_link: int
 
 
+class BeatportHealthWindow(BaseModel):
+    runs: int
+    total: int
+    enriched: int
+    not_found: int
+    errors: int
+    aborted_runs: int
+    degraded_runs: int
+
+
+class BeatportHealth(BaseModel):
+    # E3 L3 — beatport.auth status() (ISO dates, never a secret); None when it
+    # could not be read.
+    auth: dict | None = None
+    # API calls counted today (UTC); None when Redis is unavailable.
+    calls_today: int | None = None
+    daily_cap: int
+    last_24h: BeatportHealthWindow
+    # enriched / total over the finished drain runs of the last 7 days.
+    match_rate_7d: float | None = None
+
+
 class MonitoringResponse(BaseModel):
     # L3 split: the instant status only — the time-series moved to
     # GET /admin/monitoring/series (MonitoringSeriesResponse). integrity is None
     # until a post-L1-deploy snapshot carries the key.
     status: MonitoringStatus
     integrity: IntegrityCounters | None = None
+    beatport_health: BeatportHealth | None = None
 
 
 class MonitoringSeriesResponse(BaseModel):

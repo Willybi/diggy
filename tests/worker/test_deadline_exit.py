@@ -257,7 +257,9 @@ def run_env(monkeypatch):
         MagicMock(HttpPool=MagicMock(side_effect=lambda limiter: _FakeAsyncPool())),
     )
     monkeypatch.setitem(sys.modules, "workers.rate_limiter", MagicMock())
-    return SimpleNamespace(session=session, clog=clog)
+    # crawl_mod exposed so the E3 L3 degraded tests can plug the REAL pure
+    # silent_failure_reason into the mocked module.
+    return SimpleNamespace(session=session, clog=clog, crawl_mod=crawl_mod)
 
 
 def _mock_enrichment(monkeypatch, n_entries, batch_stats):
@@ -415,6 +417,50 @@ class TestBeatportDeadline:
         assert enrichment.enrich_beatport_batch.await_count == 1
         assert result["deadline_hit"] is True
         assert result["soft_limit_hit"] is False
+
+    def test_aborted_batch_stops_the_drain(
+        self, catalog_mod, run_env, fake_redis, fake_self, monkeypatch
+    ):
+        # E3 — a batch reporting a run-wide stop (429 / no token / daily cap)
+        # ends the drain like the deadline: the committed batch counts, no
+        # further batch is attempted, the reason lands in crawl_logs and the
+        # lock is released by the wrapper.
+        enrichment = _mock_enrichment(monkeypatch, 150, {})
+        enrichment.enrich_beatport_batch = AsyncMock(
+            side_effect=[
+                {"enriched": 3, "not_found": 1, "errors": 1, "merged": 0,
+                 "skipped": 45, "aborted": "rate_limited"},
+                {"enriched": 99, "not_found": 0, "errors": 0, "merged": 0,
+                 "skipped": 0, "aborted": None},
+            ]
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        result = catalog_mod.enrich_catalog_beatport(fake_self)
+
+        assert enrichment.enrich_beatport_batch.await_count == 1
+        assert result["aborted_reason"] == "rate_limited"
+        assert result["deadline_hit"] is False
+        assert result["enriched"] == 3
+        assert result["skipped"] == 45
+        assert result["errors"] == 1
+        run_env.clog.set_stats.assert_called_once_with(result)
+        fake_redis.delete.assert_called_once_with("lock:enrich_beatport")
+
+    def test_nominal_run_reports_no_abort(
+        self, catalog_mod, run_env, fake_redis, fake_self, monkeypatch
+    ):
+        # Stats dicts without the E3 keys (older mocks / legacy) → no abort.
+        _mock_enrichment(
+            monkeypatch, 100,
+            {"enriched": 1, "not_found": 0, "errors": 0, "merged": 0},
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        result = catalog_mod.enrich_catalog_beatport(fake_self)
+
+        assert result["aborted_reason"] is None
+        assert result["skipped"] == 0
 
     def test_cancelled_error_is_a_clean_partial_exit(
         self, catalog_mod, run_env, fake_redis, fake_self, monkeypatch
@@ -760,3 +806,197 @@ class TestConstantsAreSingleSourceOfTruth:
             < artists_mod.DEADLINE_MARGIN
             < artists_mod.BACKFILL_MULTI_ARTISTS_SOFT_TIME_LIMIT
         )
+
+
+
+# ── E3 L3 — "degraded" status of the three drains ──────────────────────────
+# The CrawlLogger is mocked (run_env); the REAL pure silent_failure_reason is
+# plugged into the mocked module so the thresholds are the production ones.
+def _plug_real_silent_failure(run_env):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_crawl_logger_real",
+        os.path.join(_SERVER_PATH, "workers", "crawl_logger.py"),
+    )
+    real = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(real)
+    run_env.crawl_mod.silent_failure_reason = real.silent_failure_reason
+
+
+class TestDrainDegraded:
+    def test_beatport_aborted_run_is_degraded(
+        self, catalog_mod, run_env, fake_redis, fake_self, monkeypatch
+    ):
+        _plug_real_silent_failure(run_env)
+        _mock_enrichment(
+            monkeypatch, 100,
+            {"enriched": 2, "not_found": 1, "errors": 0, "merged": 0,
+             "skipped": 47, "aborted": "auth_unavailable"},
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        result = catalog_mod.enrich_catalog_beatport(fake_self)
+
+        assert result["aborted_reason"] == "auth_unavailable"
+        run_env.clog.mark_degraded.assert_called_once_with(
+            "aborted: auth_unavailable"
+        )
+
+    def test_beatport_rate_limited_run_is_degraded(
+        self, catalog_mod, run_env, fake_redis, fake_self, monkeypatch
+    ):
+        # Non-regression of the daily_cap carve-out: a 429 stays a failure.
+        _plug_real_silent_failure(run_env)
+        _mock_enrichment(
+            monkeypatch, 100,
+            {"enriched": 2, "not_found": 1, "errors": 0, "merged": 0,
+             "skipped": 47, "aborted": "rate_limited"},
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        catalog_mod.enrich_catalog_beatport(fake_self)
+
+        run_env.clog.mark_degraded.assert_called_once_with("aborted: rate_limited")
+
+    def test_beatport_daily_cap_is_not_degraded(
+        self, catalog_mod, run_env, fake_redis, fake_self, monkeypatch, caplog
+    ):
+        # The daily call cap is the deliberate account guard, expected to bind
+        # every day: the run stays "success", the reason stays in the stats.
+        _plug_real_silent_failure(run_env)
+        _mock_enrichment(
+            monkeypatch, 100,
+            {"enriched": 0, "not_found": 0, "errors": 0, "merged": 0,
+             "skipped": 50, "aborted": "daily_cap"},
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        with caplog.at_level("INFO"):
+            result = catalog_mod.enrich_catalog_beatport(fake_self)
+
+        assert result["aborted_reason"] == "daily_cap"
+        run_env.clog.set_stats.assert_called_once_with(result)
+        run_env.clog.mark_degraded.assert_not_called()
+        assert "daily call cap reached" in caplog.text
+
+    def test_beatport_daily_cap_still_runs_the_error_ratio_check(
+        self, catalog_mod, run_env, fake_redis, fake_self, monkeypatch
+    ):
+        # No "degraded" posed for the cap → the silent-failure check applies.
+        _plug_real_silent_failure(run_env)
+        _mock_enrichment(
+            monkeypatch, 100,
+            {"enriched": 0, "not_found": 0, "errors": 50, "merged": 0,
+             "aborted": None},
+        )
+        enrichment = sys.modules["workers.enrichment"]
+        enrichment.enrich_beatport_batch = AsyncMock(
+            side_effect=[
+                {"enriched": 0, "not_found": 0, "errors": 50, "merged": 0,
+                 "aborted": None},
+                {"enriched": 0, "not_found": 0, "errors": 50, "merged": 0,
+                 "aborted": "daily_cap"},
+            ]
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        catalog_mod.enrich_catalog_beatport(fake_self)
+
+        run_env.clog.mark_degraded.assert_called_once()
+        assert "100/100" in run_env.clog.mark_degraded.call_args.args[0]
+
+    def test_beatport_mostly_errors_is_degraded(
+        self, catalog_mod, run_env, fake_redis, fake_self, monkeypatch
+    ):
+        # The 2026-11 shape: every entry in error, no abort.
+        _plug_real_silent_failure(run_env)
+        _mock_enrichment(
+            monkeypatch, 100,
+            {"enriched": 0, "not_found": 0, "errors": 50, "merged": 0},
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        catalog_mod.enrich_catalog_beatport(fake_self)
+
+        run_env.clog.mark_degraded.assert_called_once()
+        reason = run_env.clog.mark_degraded.call_args.args[0]
+        assert "100/100" in reason
+
+    def test_beatport_healthy_run_is_not_degraded(
+        self, catalog_mod, run_env, fake_redis, fake_self, monkeypatch
+    ):
+        _plug_real_silent_failure(run_env)
+        _mock_enrichment(
+            monkeypatch, 100,
+            {"enriched": 30, "not_found": 15, "errors": 5, "merged": 0},
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        catalog_mod.enrich_catalog_beatport(fake_self)
+
+        run_env.clog.mark_degraded.assert_not_called()
+
+    def test_deezer_mostly_errors_is_degraded(
+        self, catalog_mod, run_env, fake_redis, fake_self, monkeypatch
+    ):
+        _plug_real_silent_failure(run_env)
+        _mock_enrichment(
+            monkeypatch, 100, {"enriched": 0, "errors": 100, "merged": 0}
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        result = catalog_mod.enrich_catalog(fake_self)
+
+        assert result["total"] == 100
+        assert result["not_found"] == 0
+        run_env.clog.mark_degraded.assert_called_once()
+
+    def test_deezer_derives_total_and_not_found(
+        self, catalog_mod, run_env, fake_redis, fake_self, monkeypatch
+    ):
+        # enrich_deezer_batch reports enriched/errors/merged only: the rest of
+        # each committed batch is a "nothing written" verdict (not_found).
+        _plug_real_silent_failure(run_env)
+        _mock_enrichment(
+            monkeypatch, 250, {"enriched": 9, "errors": 1, "merged": 2}
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        result = catalog_mod.enrich_catalog(fake_self)
+
+        assert result["total"] == 250
+        # batches of 100, 100, 50 → (100-12) + (100-12) + (50-12)
+        assert result["not_found"] == 88 + 88 + 38
+        run_env.clog.mark_degraded.assert_not_called()
+
+    def test_bpm_mostly_errors_is_degraded(
+        self, bpm_mod, run_env, fake_redis, fake_self, monkeypatch
+    ):
+        _plug_real_silent_failure(run_env)
+        _mock_bpm_analysis(
+            monkeypatch, 100,
+            {"estimated": 0, "low_conf": 0, "no_preview": 2, "skipped": 0,
+             "errors": 48},
+        )
+        monkeypatch.setattr(bpm_mod, "time", _FakeClock(_NEVER))
+
+        bpm_mod.analyze_bpm_previews(fake_self)
+
+        run_env.clog.mark_degraded.assert_called_once()
+        assert "96/100" in run_env.clog.mark_degraded.call_args.args[0]
+
+    def test_bpm_healthy_run_is_not_degraded(
+        self, bpm_mod, run_env, fake_redis, fake_self, monkeypatch
+    ):
+        _plug_real_silent_failure(run_env)
+        _mock_bpm_analysis(
+            monkeypatch, 100,
+            {"estimated": 20, "low_conf": 5, "no_preview": 5, "skipped": 0,
+             "errors": 20},
+        )
+        monkeypatch.setattr(bpm_mod, "time", _FakeClock(_NEVER))
+
+        bpm_mod.analyze_bpm_previews(fake_self)
+
+        run_env.clog.mark_degraded.assert_not_called()

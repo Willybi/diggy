@@ -89,6 +89,7 @@ Apres l'ouverture : la recommandation personnalisee (croisement similarite x lik
  C12  Priorisation backfill TrackID       MOYEN       5-7 jours    TERMINE (2026-08-30 ; 9566859, deploy_verify SAIN) — implementation livree+deployee (8 lots) : colonne catalog.enrich_priority (migration 0051, SmallInt + index partiel) ; gate Beatport select_enrich_candidates(order_by_priority/priority_floor) sur le Tier-1 SEUL (retries 30/90j jamais floores/reordonnes, Deezer intact, mirror count_enrich_backlog, coalesce NULL->baseline 75, floor opt-in ENRICH_PRIORITY_FLOOR off par defaut) ; verrou 2 stamping (resolve_set_tracks pose enrich_priority = phase du set source, FLUX_PRIORITY=100 pour un set live non score, MAX-merge cross-set/run) ; swap curseur (backfill_trackid_sets consomme trackid_index WHERE not_hydrated AND score IS NOT NULL ORDER BY score DESC, marque hydrated au fil de l'eau, beat backfill-trackid-sets-daily RE-ACTIVE 02h, no-op tant qu'aucun score importe) ; outil scoring LOCAL scripts/local/trackid_spider/score.py (phases lib/genre>=10/channel -> NDJSON, tie-break net-new intra-phase) + import OPS import_trackid_index.py --scores (UPDATE score/score_components sans toucher l'upsert miroir) ; capture detail (migration 0052 : set_tracks.label/end_time_ms + sets.can_reprocess) ; alerte flux>budget (snapshot_backlogs + Sentry). Pre-vol shadow-hydration COMPLET (364,9k sets fetches a 6 req/s, tracklists matchees read-only) : net-new EXACT 1,15M (catalog x4,3, dont 683k artiste connu ; l'extrapo 5k ~2,1M sur-projetait x2), scope fige = phases 0-3 (~297k sets, ~1,1M titres, ~111j Beatport). 2249 back verts, ruff clean, schema doc regenere. OPS RELIQUAT SOLDE (verifie prod 2026-09-04) : scores importes (293,7k not_hydrated porteurs de score sur 338,3k / 43,2k hydrated), drain backfill_trackid_sets score-based tourne chaque nuit (imported 600/nuit, deadline_hit=false), cap remonte 200->600 sans throttle, enrich_priority stampe sur 96,4k catalog (18,1k a FLUX_PRIORITY=100). DIFFERE : C.1 recrawl polling hitRate (root cause CONFIRMEE 2026-09-04 : `completion_pct=(total-unidentified)/total` est is_id-only, or set_tracks ne stocke QUE des tracks identifiees [is_id=true : 1 ligne sur 705k] -> denominateur = tracks detectees, jamais le vrai total -> ~96% des sets a 100% [42905/44202] alors que trackid_index.track_hit_rate/time_hit_rate [peuple a 100%, moyenne 0,53, 98,6% des sets < 0,95] dit ~53% identifie ; fix = re-baser sur trackHitRate/timeHitRate du listing) + graphe backlog front AdminMonitoring. Brief docs/prompts/C12-priorisation-backfill.md + spec pre-vol docs/prompts/C12-scoring-preflight-results.md
  C13  Signaux de set & extracteur d'artiste MOYEN     6-9 jours    TERMINE (2026-09-10) — voir la fiche C13 ci-dessous (migrations 0056/0057, linker C13.c au beat, backfill local ~34,2k sets a DJ)
  C14  Nouvelles sources de sets & veille artistes (YT/SC) HAUT 10-15 jours EN COURS — C14.a Phase 1 (veille Deezer sur cohorte derivee) TERMINE + DEPLOYE 2026-09-22 (918c94e, /deploy_verify SAIN) : table `artist_cohort` (migration 0060) + recompute nightly (beat 04:15, auto-promotion) + `check_followed_artists` branche sur la cohorte DUE (budget-cap + garde deadline AV9 ; T1 quotidien 3469 / T2 hebdo 18336, total 21805) + admin `/admin/cohort` (7e onglet AdminCohort : pin/exclude/tier force/un-force). **C14.b tranche « YouTube-first » TERMINE + DEPLOYE 2026-09-23** (437b5bc decouverte + 3c7d4f3 nom + aacd36c recherche/lien YouTube + 90e71bc pre-selection candidats cachee Redis + 06be0bc fix pipeline nginx ; /deploy_verify SAIN x5, **test d'acceptance Schrotthagen VALIDE en prod** : set YT cree + artiste 46469 lie, 197 sets Ritter Butzke importes) : entite `channels` (migration 0061) + client YouTube (RSS Atom defusedxml + Data API) + veille nocturne `crawl_youtube_channels` (01h30) + backfill one-shot `backfill_youtube_channel` (Data API uploads, dispatche a l'ajout) + 8e onglet AdminChannels (liste/candidats seed trackid_index/add-by-URL/recherche+pre-selection cachee) + source-awareness (`_select_unlinked_sets`+feed Nouveautes+`set_service`) + fix pipeline deploy (restart nginx conditionnel si `server/nginx/` change). Differes : resolution artiste->chaine EN MASSE (Wikidata P2397/MusicBrainz), volet SoundCloud (cle self-serve), reconciliation `match_set`, affinage extraction C13 sur titres YouTube. **C14.a Phase 2 (backfill discographie Deezer, outil LOCAL) LIVRE + DEPLOYE 2026-10-06** (e2d2e77 + fix CI CVE-2026-85394 jose 64e0de4, /deploy_verify SAIN) : GATE benchmark PASSEE (GO 2026-09-25, echantillon 40 artistes) → cohorte a_lib 573 + b_sets12m 970 ≈ 1540 artistes / ~87k net-new (methode titre, dupes cosmetiques ~5% fondues par l'ISRC des hits /track ; c_catalog 15149 / traine 139833 differes) ; outil `worker/discography_backfill/` (benchmark READ-ONLY + backfill ECRITURE : bundle_driver walk disco + classe net-new vs index + fetch /track des net-new ; host salves `--shard`/`--limit` + checkpoint) + OPS `import_discography.py` (rejeu funnel VERBATIM get-or-create+enrich+linkers, `enrich_priority` BAS=10 jamais devant les sets, dry-run/dump/idempotent) ; 1re salve reelle appliquee+VERIFIEE prod (20 artistes → 1433 titres, deezer_id+pochette, bpm vide → Beatport draine ensuite en priorite basse). RESTE C14 : ROLLOUT COMPLET 2026-10-24 (4 shards appliques, **1 688 artistes → ~180 378 morceaux net-new en prod**, 0 erreur / 0 doublon, ~2x le benchmark 87k car grosses discos + cohorte montee a 1 688) ; suites PASSIVES = drain Beatport prio basse (~19k/180k faits, semaines) + embeddings EffNet. **C14.b v2 DEPLOYE 2026-11-03** (0ee98a2, /deploy_verify SAIN) : batch nocturne `autolink_official_channels` (04h30, cap 20/run en prod), candidats artistes scopes T1, ecarts reversibles. **C14-dedup-yt DEPLOYE 2026-11-04, rattrapage prod FAIT 2026-11-05** (c2e1663) : 2 360 sets YouTube rattaches a leurs jumeaux, 2 517 parents repares, 151 flags de revue, 0 erreur. c6d90dd (compteurs d'echecs de la veille + backfill des chaines auto-liees) commite mais NON pousse au 2026-11-05. RESTE C14 : C14.c (tracklists communautaires) + revue admin des 151 flags. Cadre 2026-09-18 (session produit + chiffres prod du jour) : decouverte CHANNEL-CENTRIC (entite channel + veille RSS YouTube/SoundCloud + sets metadata-only + extraction artiste C13 reutilisee) ∥ veille tracks Deezer sur cohorte derivee ~3,4k artistes + backfill discographie LOCAL gate par benchmark ∥ tracklists communautaires (description + commentaires timecodes, gate corpus). Decisions : PAS de TrackID Premium ; sets sans tracklist acceptes. Absorbe C6.d (suivi SoundCloud)
+ E3   Enrichissement Beatport via API v4    HAUT        3-4 jours    CODE LIVRE 2026-12-03, a deployer (inscrit 2026-12-03) — scraping HTML bloque par un challenge Cloudflare depuis le 2026-11-07 (0 enrichi, backlog never_tried 42→110k, echec silencieux 26 j) ; POC API v4 valide (auth compte dedie + refresh, 100 % HTTP 200, 23/30 trouves) ; lots : coupure immediate, auth+refresh Redis, client v4 avec matchers X3, debit prudent + plafond d'appels, alertes « run mort en silence » generiques + Sentry Cron Monitors + tuile sante
  D12  Pre-ecoute Beatport universelle (bouton + overlay embed) MOYEN 2-3 jours TERMINE (2026-09-22 ; v1 overlay c2391a0 → v2 barre dockee 30df211 → v3 carte « remplace + chip reprendre » 6f277bc reskin Claude Design, + 9feeacd chore CI retry smoke ; /deploy_verify SAIN ×3, checklist humaine validee) — partout ou un bouton play Deezer existe, une track `!has_preview && beatport_id` (75 171 lignes = 10,7 % du catalog → couverture pre-ecoute 79 %→~90 %) affiche un bouton play VARIANTE Beatport ouvrant la carte flottante BeatportBar (embed officiel, seul moyen licencie, iframe boite noire, PAS d'autoplay) ; encart inline de Track Detail remplace par le meme bouton ; ouvrir la carte PAUSE Deezer et MASQUE sa carte (jamais 2 audios ni 2 boites, chip « Reprendre la preview Deezer ») ; l'auto-advance de la file SKIPPE les Beatport-only ; priorite Deezer si les 2 existent. Quasi front-only, AUCUN modele ni migration. Residuels en fiche
 ```
 
@@ -2098,14 +2099,14 @@ Invariants : pas d'autoretry, E1 preserve (jamais de `_mark_searched` sur un out
 ## AV14 — snapshot_backlogs : scans catalog complets horaires (triage Sentry 2026-11-13)
 
 **Priorite : BAS** (perf, aucune corruption ; cout qui croit avec le catalog)
-**Estimation : a chiffrer**
-**Statut : A FAIRE**
+**Estimation : <0,5 jour**
+**Statut : LIVRE 2026-11-14 (756d003) — AV14-01 fait (integrity/coverage recalcules toutes les `SNAPSHOT_HEAVY_INTERVAL_HOURS`=6 h, recopies entre deux calculs, cle `heavy_computed_at`) ; reste AV14-02 (resolve Sentry)**
 
 Source : issues Sentry prod DIGGY-APP-1V + DIGGY-APP-1T (`Slow DB Query`, culprit `workers.tasks.snapshot_backlogs`, ~155 events/mois chacune). Dashboard : https://diggy-music.sentry.io/issues/DIGGY-APP-1V
 
 Constat : depuis OBS (2026-09-15) le payload horaire porte `integrity` + `coverage`, calcules par des scans du `catalog` complet (`workers/tasks/monitoring.py:189-225` : divergence plat/M2M, couverture par dimension). Le catalog depasse 1M de lignes → requetes lentes chaque heure, croissance lineaire.
 
-- [ ] **AV14-01** : alleger — recalculer `integrity`/`coverage` toutes les N heures en reutilisant la derniere valeur du payload entre deux calculs (les lecteurs sont deja defensifs), ou materialiser les compteurs.
+- [x] **AV14-01** (LIVRE 2026-11-14, 756d003 ; verifie en prod 2026-12-03 : `heavy_computed_at` present dans le snapshot) : alleger — recalculer `integrity`/`coverage` toutes les N heures en reutilisant la derniere valeur du payload entre deux calculs (les lecteurs sont deja defensifs), ou materialiser les compteurs.
 - [ ] **AV14-02** : `resolve` DIGGY-APP-1V/1T apres deploy + /deploy_verify SAIN.
 
 ---
@@ -2122,6 +2123,75 @@ Constat : un 5xx externe du listing finit en DLQ au lieu d'un skip gracieux. Non
 
 - [ ] **AV15-01** : faire d'un 5xx trackid.net sur le listing un skip propre (modele `DeezerQuotaError` de `crawl_single_playlist`), sans DLQ ni log ERROR.
 - [ ] **AV15-02** : muter ou resoudre DIGGY-APP-4 une fois AV15-01 deploye.
+
+---
+
+## E3 — Enrichissement Beatport via l'API v4 (fin du scraping HTML)
+
+**Priorite : HAUT** (drain Beatport a 0 enrichi depuis le 2026-11-07 07h ; backlog `never_tried` 42 → 110 141 au 2026-12-03, dont 20 280 titres de flux)
+**Estimation : 3-4 jours** (+ observation 1 semaine)
+**Statut : CODE LIVRE 2026-12-03 (non commite, non deploye) — E3-00 applique en prod (budget Beatport 0, `.env.bak.e3`) ; E3-01→E3-08e livres en 5 lots /work_manager (auth, client v4, alertes+refresh+Sentry Cron, front admin, outils locaux), 3667 tests back + 889 front verts, rendu headless de l'onglet Observabilite verifie (mock API, clair/sombre/mobile). RESTE : commit + deploy + rollout OPS (identifiants + `BEATPORT_DAILY_REQUEST_CAP=20000` dans le `.env` VPS → `scripts/beatport_auth.py --check` → relever le budget → 48 h d'observation → paliers) + E3-09/E3-10/E3-11**
+
+### Constat (2026-12-03)
+
+- Depuis le 2026-11-07, Cloudflare impose un challenge JavaScript (« Just a moment », HTTP 403) sur TOUT `www.beatport.com`, pour toutes les IP (VPS ET IP residentielle). `curl_cffi` imite la poignee de main TLS de Chrome mais n'execute pas de JS : le scraping HTML (`__NEXT_DATA__` de `/search` et `/release/...`) est mort. `embed.beatport.com` (lecteur D12) n'est PAS touche.
+- Echec SILENCIEUX pendant 26 jours : chaque 403 leve `BeatportHTTPError`, traite comme une panne (E1 preserve, aucun `_mark_searched`), le run finit `success` avec `errors=550/total=550`. Aucune alerte, rien dans Sentry, logs workers en `warning`.
+- `api.beatport.com/v4` n'est PAS derriere le challenge (reponse JSON 401 sans jeton).
+- **POC 2026-12-03** (script scratchpad, auth reprise de beets-beatport4, MIT) : `client_id` public scrape de `/v4/docs/` → `/auth/login/` (USERNAME, pas l'e-mail) → `/auth/o/authorize/` → `/auth/o/token/` ; jeton 36 000 s + `refresh_token`. Compte dedie `SylvDiggy`. Sur 50 titres prod : 58 appels a 1 req/s, 100 % HTTP 200, 0 x 429 ; titres deja lies 19/20 retrouves (BPM/key concordants), titres jamais tentes 23/30 trouves (12 par ISRC). `/catalog/tracks/?isrc=` peut renvoyer plusieurs versions (Extended/Radio Edit, plusieurs releases) → choisir avec les matchers X3. L'API corrige des ids partages herites du fallback release (variantes Sped Up/Slowed sur l'id de l'original).
+
+### Risques acceptes
+
+- **Zone grise** : le `client_id` est celui de la doc publique de Beatport, pas un acces qui nous est attribue. Beatport peut couper ce chemin. Mitigation : demande d'acces partenaire en parallele (E3-10), degradation propre (circuit breaker) au lieu d'un echec silencieux.
+- **Compte** : tout le volume passe par un compte unique → debit prudent et plafond quotidien d'appels (E3-03).
+
+### Lots
+
+**E3.0 — Mesure immediate (OPS, 0 code)**
+- [ ] **E3-00** : `.env` VPS `ENRICH_NIGHTLY_BUDGET_BEATPORT=0` (backup `.env` avant) + `docker compose up -d --no-deps worker_enrich` entre :15 et :55 (hors run). `select_enrich_candidates` renvoie `[]` sur budget <= 0 → runs no-op, rien stampe, reprise instantanee. Relever a la mise en prod de E3.b.
+
+**E3.a — Authentification & secrets**
+- [ ] **E3-01** : identifiants du compte dedie dans le `.env` du VPS (`BEATPORT_USERNAME`, `BEATPORT_PASSWORD`), cles VIDES dans `.env.example`. Jamais dans git, jamais dans un venv, jamais dans les logs.
+- [ ] **E3-02** : module `workers/beatport_auth.py` :
+  - `client_id` scrape de `/v4/docs/`, cache Redis 7 j (re-scrape si l'auth renvoie `invalid_client`) ;
+  - jeton + `refresh_token` stockes dans Redis (`beatport:token`, Redis persiste AOF depuis 2026-08-21), PARTAGES par tous les process enrich ;
+  - refresh automatique avant expiration (marge 10 min), sous lock Redis `lock:beatport_auth` (un seul process rafraichit, les autres relisent) ;
+  - refresh refuse → re-login complet avec les identifiants ; re-login refuse → circuit breaker (pas de nouvelle tentative avant 1 h, pour ne pas faire bloquer le compte) + alerte E3-08b ;
+  - helper unique `beatport_api_get(path, **params)` : ajoute le Bearer, sur 401 rafraichit UNE fois puis rejoue, sur 429 leve `BeatportRateLimited` (le run s'arrete proprement, rien stampe).
+- [ ] **E3-03** : tache beat `refresh_beatport_token` (queue `enrich`, toutes les 6 h) = refresh proactif + controle de sante `/my/account` ; chaque login/refresh/echec ecrit une ligne `crawl_logs` (`task_type="beatport_auth"`, resultat + duree, JAMAIS de jeton ni de mot de passe) → historique des connexions visible dans l'admin. Script OPS `scripts/beatport_auth.py --check | --login | --refresh` pour l'operateur.
+
+**E3.b — Client catalogue v4**
+- [ ] **E3-04** : remplacer la lecture HTML de `_search_beatport_async` (`workers/enrichment.py`) ET de son jumeau sync (`beatport/client.py`) par l'API v4 :
+  - ISRC d'abord : `/catalog/tracks/?isrc=` → choisir parmi TOUS les resultats avec les validateurs X3/X4 existants (titre remix-aware incluant `mix_name`, artistes `catalog_artists`), jamais `results[0]` a l'aveugle ;
+  - sinon `/catalog/search/?type=tracks` + memes validateurs ;
+  - fallback release via `/catalog/releases/{id}/tracks/` (garde X3 `_release_title_matches` conservee) ;
+  - mapping vers le format de `_normalize_track` → `enrich_from_beatport` / `_mark_searched` / merge-on-collision INCHANGES (invariants #2, #3, #4, E1) ; BPM, key, genre/sous-genre, label, date, artwork (`image.uri`) ;
+  - cache Redis des recherches conserve (`_BEATPORT_CACHE_TTL`) ;
+  - tests sur fixtures JSON reelles (reponses du POC), sans reseau.
+- [ ] **E3-05** : adapter les outils locaux `worker/beatport_backfill/` et l'etape Beatport de `worker/trackid_hydrate/` (ils reutilisent `_search_beatport_async` VERBATIM → herite de E3-04 ; ajouter le passage du jeton).
+
+**E3.c — Debit prudent**
+- [ ] **E3-06** : 1 req/s max (`BEATPORT_RATE`, fenetre Redis partagee existante) + plafond quotidien d'APPELS (`BEATPORT_DAILY_REQUEST_CAP`, compteur Redis par jour, defaut 15 000) en plus du budget de titres ; montee par paliers : semaine 1 = 550 titres/h (rythme historique), puis 800, puis 1 200 si 0 x 429 et 0 erreur d'auth. Plage horaire inchangee (drain horaire).
+
+**E3.d — Alertes & detection d'anomalies (toutes les sources, pas seulement Beatport)**
+- [ ] **E3-07** : detecteur « run mort en silence » GENERIQUE (helper partage par les drains Deezer, Beatport, BPM) : `errors/total >= 0,9` avec `total >= 50` → statut `crawl_logs` `degraded` (plus `success`) + `sentry_sdk.capture_message` niveau warning, fingerprint par tache. Aurait detecte la panne du 2026-11-07 au 1er run.
+- [ ] **E3-08a** : 3 runs consecutifs sans aucun resultat utile (`enriched + not_found == 0`) → Sentry niveau error.
+- [ ] **E3-08b** : auth — login refuse, refresh refuse, circuit breaker ouvert, ou 401 persistant apres refresh → Sentry error immediate ; plus de N x 429 par heure → warning.
+- [ ] **E3-08c** : derive de comportement, calculee dans `snapshot_backlogs` : taux de match (`enriched/total`) de la journee < 50 % de la moyenne des 7 jours → warning ; `beatport.never_tried` en hausse 3 jours de suite alors que le drain tourne → warning (meme modele que l'alerte flux>budget de C12).
+- [ ] **E3-08d** : Sentry Cron Monitors (check-ins) sur les taches beat principales (drains enrich, BPM, backfill TrackID, veille YouTube) → detecte un run manque ou bloque.
+- [ ] **E3-08e** : tuile admin Observabilite « Sante Beatport » : dernier login/refresh reussi, appels du jour / plafond, repartition 200/401/403/429, taux de match 7 j.
+
+**E3.e — Rattrapage & suites**
+- [ ] **E3-09** : apres deploy, relever `ENRICH_NIGHTLY_BUDGET_BEATPORT`, surveiller 48 h (CPU fair-use AV10, 429, auth), puis paliers E3-06. Backlog 110k ≈ 1-2 semaines au palier 800.
+- [ ] **E3-10** : demande d'acces partenaire API a Beatport (usage, volume, compte) — si acceptee, basculer sur le `client_id` attribue (seul E3-02 change).
+- [ ] **E3-11** (optionnel, plus tard) : re-verification CIBLEE des ids Beatport partages entre variantes (cas « Sped Up / Slowed » vus au POC) avec le client v4 — cibler, jamais un reset global (lecon `reset-dormants`).
+
+### Definition of Done
+
+- Drain Beatport en prod sur l'API v4 : taux de match >= 70 % sur 3 jours, 0 erreur d'auth non resolue, 0 x 429 soutenu.
+- Jeton rafraichi automatiquement sur > 24 h sans intervention ; historique des connexions visible dans l'admin.
+- Une panne simulee (jeton invalide, 403 force en test) declenche une alerte Sentry au 1er run.
+- `beatport.never_tried` en baisse continue ; tuile « Sante Beatport » en place.
+- Tests back verts, ruff clean, `.env.example` a jour, CLAUDE.md (pitfall Cloudflare + nouvelle auth) a jour.
 
 ---
 

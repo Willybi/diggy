@@ -454,7 +454,8 @@ class TestBeatportBatchAttempts:
             None, [entry], MagicMock(), None
         )
 
-        assert stats == {"enriched": 0, "not_found": 1, "errors": 0, "merged": 0}
+        assert stats == {"enriched": 0, "not_found": 1, "errors": 0, "merged": 0,
+                         "skipped": 0, "aborted": None}  # E3 additive keys
         assert isinstance(entry.beatport_searched_at, datetime)
         assert entry.beatport_search_attempts == 1
 
@@ -471,6 +472,7 @@ class TestBeatportBatchAttempts:
             None, [entry], MagicMock(), None
         )
 
-        assert stats == {"enriched": 0, "not_found": 0, "errors": 1, "merged": 0}
+        assert stats == {"enriched": 0, "not_found": 0, "errors": 1, "merged": 0,
+                         "skipped": 0, "aborted": None}  # E3 additive keys
         assert entry.beatport_searched_at is None
         assert entry.beatport_search_attempts == 0

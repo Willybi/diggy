@@ -91,6 +91,8 @@ celery_app.conf.update(
         "workers.tasks.crawl_single_playlist": {"queue": "crawl"},
         "workers.tasks.enrich_catalog_beatport": {"queue": "enrich"},
         "workers.tasks.enrich_catalog": {"queue": "enrich"},
+        # Beatport token renewal (E3 L3) — same worker as the drain it serves
+        "workers.tasks.refresh_beatport_token": {"queue": "enrich"},
         # Estimates BPM from Deezer previews (Deezer API, rate-limited) → enrich
         "workers.tasks.analyze_bpm_previews": {"queue": "enrich"},
         # Talks to the Deezer API (rate-limited) → dedicated enrich worker
@@ -141,6 +143,15 @@ celery_app.conf.update(
             "task": "workers.tasks.enrich_catalog_beatport",
             "schedule": crontab(minute=0, hour="*"),
             "kwargs": {"batch_size": 550},
+        },
+        # E3 L3 — renouvellement proactif du jeton Beatport toutes les 6 h, à
+        # :40 pour ne jamais tomber sur le :00 du drain horaire. Vérifie aussi le
+        # jeton sur /my/account : une auth cassée lève (crawl_logs "error" +
+        # Sentry) des heures avant que le drain n'en ait besoin. No-op sans
+        # identifiants Beatport.
+        "refresh-beatport-token-6h": {
+            "task": "workers.tasks.refresh_beatport_token",
+            "schedule": crontab(minute=40, hour="*/6"),
         },
         "compute-trends-daily": {
             "task": "workers.tasks.compute_trends",

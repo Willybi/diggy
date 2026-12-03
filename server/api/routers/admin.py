@@ -3,6 +3,7 @@ from datetime import date, datetime, timezone
 from typing import Literal
 
 import httpx
+from beatport.auth import BeatportAuthError
 from celery_client import celery
 from database import get_db
 from dependencies import get_redis, require_admin
@@ -547,6 +548,14 @@ async def enrich_single_beatport(
         return await artist_service.enrich_single_beatport(db, catalog_id, force_genre)
     except LookupError as e:
         raise HTTPException(404, str(e))
+    except BeatportAuthError:
+        # No usable Beatport token (bad credentials, circuit open): a service
+        # outage, not a server bug — the details live in the auth status.
+        raise HTTPException(
+            503,
+            "Beatport indisponible : authentification impossible, "
+            "voir l'onglet Observabilité",
+        )
 
 
 # ---------- Genres ----------
@@ -650,6 +659,7 @@ async def get_crawl_logs(
 @router.get("/monitoring", response_model=MonitoringResponse)
 async def get_monitoring(
     db: AsyncSession = Depends(get_db),
+    redis=Depends(get_redis),
     _admin=Depends(require_admin),
 ):
     """Instant monitoring status: latest run per task + latest backlog snapshot.
@@ -658,13 +668,17 @@ async def get_monitoring(
     is cheap and always fresh, the series are heavy and cacheable). ``integrity``
     is read from the latest snapshot payload (computed hourly by
     snapshot_backlogs since L1, no longer recomputed per display) — None until a
-    post-deploy snapshot carries the key. Thin router — work in monitoring_service.
+    post-deploy snapshot carries the key. ``beatport_health`` (E3 L3) = auth
+    state, daily call budget and last-24 h drain runs. Thin router — work in
+    monitoring_service.
     """
     status = await monitoring_service.get_current_status(db)
     snapshot = status.get("latest_snapshot") or {}
+    beatport_health = await monitoring_service.get_beatport_health(db, redis)
     return {
         "status": status,
         "integrity": (snapshot.get("payload") or {}).get("integrity"),
+        "beatport_health": beatport_health,
     }
 
 

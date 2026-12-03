@@ -261,7 +261,15 @@ class TestBeatportCollision:
 
         stats = await enrich_beatport_batch(sync_session, [loser], MagicMock(), None)
 
-        assert stats == {"enriched": 0, "not_found": 0, "errors": 0, "merged": 1}
+        # E3 added the additive keys skipped/aborted (no run-wide stop here).
+        assert stats == {
+            "enriched": 0,
+            "not_found": 0,
+            "errors": 0,
+            "merged": 1,
+            "skipped": 0,
+            "aborted": None,
+        }
         assert (
             sync_session.execute(
                 select(CatalogEntry).where(CatalogEntry.id == loser_id)

@@ -1,0 +1,61 @@
+{
+  "results": [
+    {
+      "id": 5101,
+      "name": "Like a Dream",
+      "mix_name": "Original Mix",
+      "artists": [{"id": 701, "name": "Cofee"}],
+      "bpm": 138,
+      "key": {"name": "E Major", "camelot_number": 12, "camelot_letter": "B"},
+      "isrc": "QZAAA2500001",
+      "genre": {"id": 7, "name": "Trance (Main Floor)"},
+      "publish_date": "2025-01-10",
+      "length_ms": 210000,
+      "release": {
+        "id": 6101,
+        "name": "Like a Dream",
+        "label": {"id": 801, "name": "Dream Records"},
+        "image": {"dynamic_uri": "https://geo-media.beatport.com/image/like-a-dream/{w}x{h}.jpg"}
+      }
+    },
+    {
+      "id": 5102,
+      "name": "Like a Dream",
+      "mix_name": "Extended Mix",
+      "artists": [{"id": 701, "name": "Cofee"}],
+      "bpm": 138,
+      "key": {"name": "E Major", "camelot_number": 12, "camelot_letter": "B"},
+      "isrc": "QZAAA2500001",
+      "genre": {"id": 7, "name": "Trance (Main Floor)"},
+      "publish_date": "2025-02-14",
+      "length_ms": 352000,
+      "release": {
+        "id": 6102,
+        "name": "Trance Anthems Vol. 3",
+        "label": {"id": 801, "name": "Dream Records"},
+        "image": {"dynamic_uri": "https://geo-media.beatport.com/image/anthems-3/{w}x{h}.jpg"}
+      }
+    },
+    {
+      "id": 5199,
+      "name": "Like a Dream",
+      "mix_name": "Radio Edit",
+      "artists": [{"id": 701, "name": "Cofee"}],
+      "bpm": 138,
+      "key": {"name": "E Major", "camelot_number": 12, "camelot_letter": "B"},
+      "isrc": "QZAAA2599999",
+      "genre": {"id": 7, "name": "Trance (Main Floor)"},
+      "publish_date": "2025-01-10",
+      "length_ms": 180000,
+      "release": {
+        "id": 6103,
+        "name": "Like a Dream (Radio)",
+        "label": {"id": 801, "name": "Dream Records"},
+        "image": {"dynamic_uri": "https://geo-media.beatport.com/image/like-a-dream-radio/{w}x{h}.jpg"}
+      }
+    }
+  ],
+  "page": 1,
+  "per_page": 20,
+  "count": 3
+}

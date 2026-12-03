@@ -1,0 +1,58 @@
+{
+  "releases": [],
+  "tracks": [
+    {
+      "id": 3001,
+      "name": "Midnight Circuit",
+      "slug": "midnight-circuit",
+      "artists": [{"id": 101, "name": "Synthwave Runner"}],
+      "length_ms": 420000,
+      "key": {"id": 8, "name": "A Minor", "camelot_number": 8, "camelot_letter": "A"},
+      "bpm": 126,
+      "isrc": "GBAAA2400001",
+      "sub_genre": {"name": "Melodic House & Techno"},
+      "genre": {"id": 5, "name": "House"},
+      "mix_name": "Original Mix",
+      "number": 1,
+      "publish_date": "2024-03-15",
+      "release": {
+        "id": 4001,
+        "name": "Neon Dreams EP",
+        "label": {"id": 201, "name": "Future Sounds"},
+        "image": {
+          "uri": "https://geo-media.beatport.com/image/neon-dreams.jpg",
+          "dynamic_uri": "https://geo-media.beatport.com/image/neon-dreams/{w}x{h}.jpg"
+        }
+      },
+      "remixers": []
+    },
+    {
+      "id": 3002,
+      "name": "Digital Sunrise",
+      "slug": "digital-sunrise",
+      "artists": [{"id": 102, "name": "Retro Pulse"}],
+      "length_ms": 385000,
+      "key": {"name": "Eb Major"},
+      "bpm": 122,
+      "isrc": "GBAAA2400002",
+      "sub_genre": null,
+      "genre": {"id": 15, "name": "Progressive House"},
+      "mix_name": "Extended Mix",
+      "number": 2,
+      "publish_date": "2024-03-15",
+      "release": {
+        "id": 4001,
+        "name": "Neon Dreams EP",
+        "label": {"id": 201, "name": "Future Sounds"},
+        "image": {
+          "uri": "https://geo-media.beatport.com/image/neon-dreams.jpg",
+          "dynamic_uri": "https://geo-media.beatport.com/image/neon-dreams/{w}x{h}.jpg"
+        }
+      },
+      "remixers": [{"id": 102, "name": "Retro Pulse"}]
+    }
+  ],
+  "page": 1,
+  "per_page": 10,
+  "count": 2
+}

@@ -333,7 +333,8 @@ class TestBeatportBatchObjectDeletedRace:
         )
 
         # The batch did NOT raise; the doomed row is a single contained error.
-        assert stats == {"enriched": 0, "not_found": 1, "errors": 1, "merged": 0}
+        assert stats == {"enriched": 0, "not_found": 1, "errors": 1, "merged": 0,
+                         "skipped": 0, "aborted": None}  # E3 additive keys
         # The healthy sibling was still processed (searched → marked)...
         assert search.call_count == 1
         assert isinstance(healthy.beatport_searched_at, datetime)
@@ -367,7 +368,8 @@ class TestBeatportBatchObjectDeletedRace:
             sync_session, [doomed, healthy], MagicMock(), None
         )
 
-        assert stats == {"enriched": 0, "not_found": 1, "errors": 1, "merged": 0}
+        assert stats == {"enriched": 0, "not_found": 1, "errors": 1, "merged": 0,
+                         "skipped": 0, "aborted": None}  # E3 additive keys
         # The searcher was reached ONLY for the healthy entry (doomed raised
         # before its search call), with its real artist.
         assert search.call_count == 1

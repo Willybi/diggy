@@ -113,6 +113,275 @@ _SENTRY_MONITOR_CONFIG = {
 }
 
 
+# ── E3 L3 — "dead in silence" drain alerts ──────────────────────────────────
+# The Beatport drain ran 26 days at 0 enriched, every run "success", and nothing
+# fired. Three detections run at the end of each snapshot, each in its own
+# try/except AFTER the snapshot commit (an alert failure never costs the
+# snapshot, the purge or the reaper). They are signals only — nothing is
+# throttled or rescheduled.
+
+# "Useful result" counters per drain: a run whose useful counters are all 0 did
+# no real work even if it never raised. not_found / low_conf / no_preview ARE
+# useful: they are verdicts the drain reached. Errors and skipped are not.
+# Deezer's not_found is derived by the runner since E3 L3 (absent from older
+# rows, where .get() → 0).
+DRAIN_USEFUL_KEYS = {
+    "enrich_beatport": ("enriched", "not_found", "merged"),
+    "enrich_catalog": ("enriched", "merged", "not_found"),
+    "analyze_bpm": ("estimated", "low_conf", "no_preview"),
+}
+# Every counter that can make up a run's total, for rows that predate a `total`
+# key (Deezer before E3 L3): the total is then their sum.
+_TOTAL_FALLBACK_KEYS = (
+    "enriched", "not_found", "merged", "errors", "skipped",
+    "estimated", "low_conf", "no_preview",
+)
+EMPTY_RUNS_THRESHOLD = 3
+# Runs paused by the Beatport daily call cap are a deliberate guard, not a
+# failure: a run capped from its first call has total > 0 and 0 useful result,
+# so they are skipped (neither counted nor breaking a streak). The query reads
+# this many recent runs to still find EMPTY_RUNS_THRESHOLD uncapped ones after a
+# capped stretch (≤24 hourly runs/day). Same value as
+# tasks.catalog.DAILY_CAP_ABORT_REASON, redefined to avoid importing that module.
+_DAILY_CAP_ABORT_REASON = "daily_cap"
+_EMPTY_RUNS_SCAN_LIMIT = 60
+# Runs that reached their end and wrote stats ("error" rows carry partial or no
+# stats, they are Sentry-reported on their own).
+_FINISHED_STATUSES = ("success", "degraded")
+
+# Match-rate drift: last 24 h enriched/total vs the 7 days before.
+DRIFT_MIN_TOTAL_24H = 500
+DRIFT_RATIO = 0.5
+
+# Rising backlog: never_tried sampled ~J-3, J-2, J-1 and now (±1 h).
+BACKLOG_RISING_TOLERANCE = timedelta(hours=1)
+
+# Anti-spam: a given alert fires at most once per 6 h.
+ALERT_DEDUP_SECONDS = 6 * 3600
+_ALERT_KEY_PREFIX = "alert:sent:"
+
+
+def _as_count(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return int(value)
+
+
+def _run_total(stats: dict) -> int:
+    """The run's ``total`` stat, else the sum of its counters (older rows)."""
+    if "total" in stats:
+        return _as_count(stats.get("total"))
+    return sum(_as_count(stats.get(k)) for k in _TOTAL_FALLBACK_KEYS)
+
+
+def _run_useful(task_type: str, stats: dict) -> int:
+    return sum(_as_count(stats.get(k)) for k in DRAIN_USEFUL_KEYS[task_type])
+
+
+def _aware(dt):
+    """TIMESTAMPTZ is tz-aware on PG but naive under SQLite → UTC."""
+    if dt is not None and dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _alert_redis():
+    """Redis client for the alert dedup keys (fail-fast timeouts)."""
+    import redis as redis_lib
+
+    return redis_lib.from_url(
+        os.environ.get("REDIS_URL", "redis://redis:6379/0"),
+        socket_connect_timeout=1,
+        socket_timeout=1,
+    )
+
+
+def _send_alert(message: str, *, level: str, fingerprint: list[str]) -> bool:
+    """Capture a Sentry message at most once per ALERT_DEDUP_SECONDS.
+
+    Dedup = ``SET NX EX`` on ``alert:sent:<fingerprint>``. Fail-open: when Redis
+    is unreachable the alert is sent anyway (a duplicate beats a silent miss).
+    No-op without SENTRY_DSN (same guard as the flux alert). Returns True when
+    the message was handed to Sentry.
+    """
+    if not SENTRY_DSN:
+        return False
+    key = _ALERT_KEY_PREFIX + ":".join(fingerprint)
+    try:
+        if not _alert_redis().set(key, "1", nx=True, ex=ALERT_DEDUP_SECONDS):
+            return False
+    except Exception:
+        logger.warning("alert dedup unavailable (Redis), sending %s anyway", key)
+    import sentry_sdk
+
+    sentry_sdk.capture_message(message, level=level, fingerprint=fingerprint)
+    return True
+
+
+def _check_empty_runs(session) -> list[str]:
+    """(a) Drains whose last EMPTY_RUNS_THRESHOLD finished runs all had work
+    (total > 0) and produced 0 useful result. Returns the alerted task types."""
+    from models import CrawlLog
+    from sqlalchemy import select
+
+    alerted = []
+    for task_type in DRAIN_USEFUL_KEYS:
+        rows = session.execute(
+            select(CrawlLog.stats)
+            .where(
+                CrawlLog.task_type == task_type,
+                CrawlLog.status.in_(_FINISHED_STATUSES),
+            )
+            .order_by(CrawlLog.started_at.desc(), CrawlLog.id.desc())
+            .limit(_EMPTY_RUNS_SCAN_LIMIT)
+        ).scalars().all()
+        # JSON filtered in Python (dialect-neutral, as monitoring_service).
+        stats_list = [
+            st
+            for st in (r if isinstance(r, dict) else {} for r in rows)
+            if st.get("aborted_reason") != _DAILY_CAP_ABORT_REASON
+        ][:EMPTY_RUNS_THRESHOLD]
+        if len(stats_list) < EMPTY_RUNS_THRESHOLD:
+            continue
+        if all(
+            _run_total(st) > 0 and _run_useful(task_type, st) == 0
+            for st in stats_list
+        ):
+            totals = [_run_total(st) for st in stats_list]
+            _send_alert(
+                f"[{task_type}] {EMPTY_RUNS_THRESHOLD} consecutive runs with "
+                f"work to do (totals {totals}) and 0 useful result — the drain "
+                "is failing silently",
+                level="error",
+                fingerprint=["drain-empty-runs", task_type],
+            )
+            alerted.append(task_type)
+    return alerted
+
+
+def _check_beatport_match_drift(session, now) -> bool:
+    """(b) Beatport enriched/total over the last 24 h fell below DRIFT_RATIO of
+    the pooled rate of the 7 days before (only on >= DRIFT_MIN_TOTAL_24H)."""
+    from models import CrawlLog
+    from sqlalchemy import select
+
+    day_ago = now - timedelta(hours=24)
+    rows = session.execute(
+        select(CrawlLog.started_at, CrawlLog.stats).where(
+            CrawlLog.task_type == "enrich_beatport",
+            CrawlLog.status.in_(_FINISHED_STATUSES),
+            CrawlLog.started_at >= now - timedelta(days=8),
+        )
+    ).all()
+    recent_total = recent_enriched = prior_total = prior_enriched = 0
+    for started_at, stats in rows:
+        stats = stats if isinstance(stats, dict) else {}
+        total = _run_total(stats)
+        enriched = _as_count(stats.get("enriched"))
+        if _aware(started_at) >= day_ago:
+            recent_total += total
+            recent_enriched += enriched
+        else:
+            prior_total += total
+            prior_enriched += enriched
+    if recent_total < DRIFT_MIN_TOTAL_24H or prior_total <= 0:
+        return False
+    prior_rate = prior_enriched / prior_total
+    recent_rate = recent_enriched / recent_total
+    if prior_rate <= 0 or recent_rate >= DRIFT_RATIO * prior_rate:
+        return False
+    return _send_alert(
+        f"[enrich_beatport] match rate drift: {recent_rate:.1%} over the last "
+        f"24 h ({recent_enriched}/{recent_total}) vs {prior_rate:.1%} over the "
+        "7 days before",
+        level="warning",
+        fingerprint=["beatport-match-drift"],
+    )
+
+
+def _check_beatport_backlog_rising(session, now, current_never_tried) -> bool:
+    """(c) Beatport never_tried strictly rising over the snapshots at ~J-3,
+    J-2, J-1 and now, WHILE a drain run with work ran in the last 24 h (so the
+    drain is running but not keeping up — not merely switched off)."""
+    from models import CrawlLog, MetricSnapshot
+    from sqlalchemy import select
+
+    tol = BACKLOG_RISING_TOLERANCE
+    snaps = session.execute(
+        select(MetricSnapshot.captured_at, MetricSnapshot.payload).where(
+            MetricSnapshot.captured_at >= now - timedelta(days=3) - tol,
+            MetricSnapshot.captured_at <= now - timedelta(days=1) + tol,
+        )
+    ).all()
+
+    def _never_tried(payload):
+        try:
+            value = payload["enrich"]["beatport"]["never_tried"]
+        except (KeyError, TypeError):
+            return None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    series = []
+    for days in (3, 2, 1):
+        target = now - timedelta(days=days)
+        best = None
+        for captured_at, payload in snaps:
+            gap = abs(_aware(captured_at) - target)
+            value = _never_tried(payload)
+            if gap <= tol and value is not None and (best is None or gap < best[0]):
+                best = (gap, value)
+        if best is None:
+            return False
+        series.append(best[1])
+    series.append(current_never_tried)
+    if not all(a < b for a, b in zip(series, series[1:])):
+        return False
+
+    recent_runs = session.execute(
+        select(CrawlLog.stats).where(
+            CrawlLog.task_type == "enrich_beatport",
+            CrawlLog.started_at >= now - timedelta(hours=24),
+        )
+    ).scalars().all()
+    if not any(
+        _run_total(st if isinstance(st, dict) else {}) > 0 for st in recent_runs
+    ):
+        return False
+    return _send_alert(
+        "[enrich_beatport] never-tried backlog rising for 3 days "
+        f"({' → '.join(str(v) for v in series)}) although the drain ran with "
+        "work in the last 24 h",
+        level="warning",
+        fingerprint=["beatport-backlog-rising"],
+    )
+
+
+def _run_drain_alerts(engine, now, payload) -> None:
+    """Run the three E3 L3 detections, each isolated (own session + try)."""
+    from sqlalchemy.orm import Session
+
+    checks = (
+        ("empty runs", lambda s: _check_empty_runs(s)),
+        ("beatport match drift", lambda s: _check_beatport_match_drift(s, now)),
+        (
+            "beatport backlog rising",
+            lambda s: _check_beatport_backlog_rising(
+                s, now, payload["enrich"]["beatport"]["never_tried"]
+            ),
+        ),
+    )
+    for label, check in checks:
+        try:
+            with Session(engine) as session:
+                check(session)
+        except Exception:
+            logger.warning(
+                "snapshot_backlogs %s check failed (snapshot kept)",
+                label,
+                exc_info=True,
+            )
+
+
 @celery_app.task(name="workers.tasks.snapshot_backlogs", bind=True)
 def snapshot_backlogs(self):
     """Sample every enrichment/crawl backlog and persist one MetricSnapshot row.
@@ -526,6 +795,10 @@ def _run_snapshot_backlogs():
             f"> {beatport_budget}/day budget — backfill starved, backlog will grow",
             level="warning",
         )
+
+    # E3 L3 — silent drain failure detections (empty runs, Beatport match
+    # drift, Beatport backlog rising). After the commit, each check isolated.
+    _run_drain_alerts(engine, now, payload)
 
     # Retention purge (AV3): metric_snapshots + crawl_logs are append-only and
     # would grow without bound. Drop everything older than RETENTION_DAYS. This

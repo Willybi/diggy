@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timezone
 
 from workers.celery_app import celery_app
+from workers.sentry_cron import cron_monitored
 
 logger = logging.getLogger(__name__)
 
@@ -959,6 +960,7 @@ def _run_crawl_trackid_latest(task):
     soft_time_limit=TRACKID_BACKFILL_SOFT_TIME_LIMIT,
     time_limit=3900,
 )
+@cron_monitored("workers.tasks.backfill_trackid_sets", time_limit=3900)
 def backfill_trackid_sets(self):
     """
     Hydratation progressive des sets TrackID.net par ordre de priorité (C12).

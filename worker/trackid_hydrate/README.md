@@ -89,7 +89,8 @@ jour après jour au fil des UPDATE.
    octets de cover + **une seule** preview partagée entre BPM (Essentia) et embedding
    (EffNet) + Beatport, émis en NDJSON par piste. Les knobs d'IP résidentielle passent
    par `-e` + `REDIS_URL` pointé sur un port fermé (la fenêtre de rate-limit partagée
-   *fail-open* vers le bucket local).
+   *fail-open* vers le bucket local). Les identifiants Beatport sont transmis **par
+   nom** (voir « Beatport : API v4 » ci-dessous).
 4. **BUNDLE** — jointure du NDJSON driver sur la tracklist par `(set_trackid_id,
    position)` → un bundle par set sur le contrat de `import_trackid_clean.py` (sa
    docstring fait autorité). Le bloc `deezer` du driver est trimé à `track` +
@@ -135,10 +136,46 @@ python worker/trackid_hydrate/hydrate.py --after-score 80 --limit 5000 --apply
 | `--detail-rate R` | 1.0 | req/s de départ du fetch détail TrackID (backoff adaptatif 3→2→1 sur 429/403 ; le spider a prouvé 1 req/s poli) |
 | `--rate R` | 1.0 | **`DEEZER_RATE`** conteneur — plancher résidentiel Deezer. **Leçon C9** : un débit Deezer résidentiel soutenu se fait rate-limiter ; **1 rps + cooldown** le lève. **Ne JAMAIS relever le débit en prod.** |
 | `--concurrency K` | 5 | `DEEZER_CONCURRENCY` (gather par ligne ; le token bucket cadence quand même) |
-| `--beatport-rate R` | 4.0 | **`BEATPORT_RATE`** conteneur (le probe a prouvé 6 rps 0×403, marge à 4). **Ne JAMAIS relever le débit en prod.** |
+| `--beatport-rate R` | 1.0 | **`BEATPORT_RATE`** conteneur. Le quota est celui du **compte Beatport, partagé avec le drain VPS** (~0,66 rps) : rester bas. **Ne JAMAIS relever le débit en prod.** |
 | `--beatport-concurrency K` | 6 | `BEATPORT_CONCURRENCY` (les deux sémaphores beatport le lisent → doivent s'accorder) |
 | `--executor-workers K` | 2 | **`HYDRATE_EXECUTOR_WORKERS`** — largeur du pool Essentia/EffNet (CPU-bloquant). **Cap le pic CPU résidentiel** (mettre à 1 sur une machine chargée). |
 | `--workdir` | `<paquet>/data` | CSV + NDJSON + checkpoint (gitignoré) |
+
+## Beatport : API v4 authentifiée (E3, 2026-12)
+
+Le scraping HTML de beatport.com est mort (Cloudflare, 07/11) : le code serveur
+réutilisé appelle désormais l'**API Beatport v4**, avec un jeton obtenu à partir des
+identifiants d'un **compte Beatport**. Ce qui compte n'est plus l'IP mais le
+**compte** (son jeton, son quota), **partagé avec le drain du VPS**.
+
+**Prérequis** — un **compte Beatport dédié** et, exportés dans le shell qui lance
+`hydrate.py` (jamais dans un fichier versionné) :
+
+- `BEATPORT_USERNAME` : le **nom d'utilisateur** (**pas l'e-mail**) ;
+- `BEATPORT_PASSWORD` : le mot de passe ;
+- `BEATPORT_DAILY_REQUEST_CAP` (optionnel) : transmis, mais **sans effet en local**
+  (le compteur vit dans Redis, absent du conteneur → repli permissif). Borner les
+  salves avec `--limit`.
+
+`hydrate.py` les transmet au conteneur **par nom** (`docker run -e BEATPORT_USERNAME`,
+sans valeur) : le secret n'apparaît ni en ligne de commande, ni dans un fichier, ni
+dans les logs. Pour vérifier le compte :
+`python worker/beatport_backfill/backfill_beatport.py --check-auth`.
+
+Beatport reste un enrichissement **secondaire** : identifiants absents → avertissement,
+le lot s'hydrate quand même avec `beatport: null`.
+
+**Arrêt Beatport du lot** — un 429 (`BeatportRateLimited`), une auth indisponible
+(`BeatportAuthUnavailable`) ou le plafond du jour (`BeatportDailyCapReached`)
+**désactivent Beatport pour le reste du lot** : le driver n'appelle plus Beatport
+(pas de martèlement du compte), les records restent émis avec `beatport: null` (E1 :
+rien n'est marqué recherché, le drain VPS les reprendra). Compteurs : `bp_stopped`
+(lignes qui ont rencontré l'arrêt), `bp_skipped` (lignes suivantes, non tentées),
+plus un avertissement en fin de run. Toute autre erreur Beatport reste comptée en
+`bp_outage` (404 = pas de match).
+
+> **⚠️ Quota partagé.** N'exécuter l'étape Beatport locale que **drain VPS en pause**
+> ou à **débit bas** (`--beatport-rate`, défaut 1).
 
 ## Séquence prod (OPS)
 
@@ -181,10 +218,9 @@ python worker/trackid_hydrate/hydrate.py --after-score 80 --limit 5000 --apply
    ssh diggy-vps "cd /root/diggy && docker compose exec -T redis redis-cli DEL trackid_backfill_done"
    ```
 
-> **Fenêtre horaire** : le drain Beatport du VPS tourne **6h→23h** et le drain BPM
-> **00h→03h**. Le conteneur local tape Beatport/Deezer via l'IP résidentielle
-> (indépendante), mais lancer les salves lourdes en **heures creuses du VPS** limite
-> tout recouvrement.
+> **Fenêtre horaire** : le drain BPM du VPS tourne **00h→03h**. Deezer est tapé via
+> l'IP résidentielle (indépendante) ; **Beatport partage le compte et son quota avec
+> le drain VPS** (cf. « Beatport : API v4 ») : drain VPS en pause ou débit bas.
 
 ## Réalités
 

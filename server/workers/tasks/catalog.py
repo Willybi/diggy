@@ -9,6 +9,7 @@ import sys
 import time
 
 from workers.celery_app import celery_app
+from workers.sentry_cron import cron_monitored
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,11 @@ BEATPORT_DEADLINE_MARGIN = int(
 # 6000: each run is already bounded by min(batch_size, budget), so batch_size
 # (550) is the effective per-run cap and the budget is the daily safety ceiling.
 DEFAULT_NIGHTLY_BUDGET_DEEZER = 15000
+
+# E3 L3 — `aborted` reason reported by enrich_beatport_batch when the API daily
+# call budget is spent (workers.async_http.BeatportDailyCapReached.reason).
+# Expected in normal operation: neither a "degraded" run nor an empty-run alert.
+DAILY_CAP_ABORT_REASON = "daily_cap"
 DEFAULT_NIGHTLY_BUDGET_BEATPORT = 6000
 
 
@@ -201,6 +207,7 @@ def _commit_batch_or_discard(
     soft_time_limit=DEEZER_SOFT_TIME_LIMIT,
     time_limit=9000,
 )
+@cron_monitored("workers.tasks.enrich_catalog", time_limit=9000)
 def enrich_catalog(self):
     """
     Enrichit les entrées catalog sans deezer_id via Deezer.
@@ -244,7 +251,7 @@ def _run_enrich_catalog(task):
     ImageService.ensure_bucket(BUCKET_CATALOG)
     ImageService.ensure_bucket(BUCKET_ALBUM)
 
-    from workers.crawl_logger import CrawlLogger
+    from workers.crawl_logger import CrawlLogger, silent_failure_reason
 
     with Session(engine) as log_session:
         with CrawlLogger(
@@ -264,10 +271,18 @@ def _run_enrich_catalog(task):
 
             # Hoisted so a SoftTimeLimitExceeded mid-run still yields the work
             # committed so far (each 100-batch is committed before the next).
+            # `total` and `not_found` (E3 L3) feed the degraded check and the
+            # empty-run alert. enrich_deezer_batch only counts
+            # enriched/errors/merged, so `not_found` is derived per committed
+            # batch as the rest: entries searched with nothing written — not
+            # found, or (rare) found but already up to date. Both are verdicts,
+            # i.e. useful work, unlike errors.
             progress = {
                 "enriched": 0,
                 "errors": 0,
                 "merged": 0,
+                "not_found": 0,
+                "total": 0,
             }
 
             async def _async_enrich():
@@ -303,6 +318,7 @@ def _run_enrich_catalog(task):
 
                         if not entries:
                             return
+                        progress["total"] = len(entries)
 
                         for i in range(0, len(entries), 100):
                             if time.monotonic() >= deadline:
@@ -328,9 +344,15 @@ def _run_enrich_catalog(task):
                                 label="enrich_catalog",
                                 batch_len=len(batch),
                             ):
-                                progress["enriched"] += stats.get("enriched", 0)
-                                progress["errors"] += stats.get("errors", 0)
-                                progress["merged"] += stats.get("merged", 0)
+                                b_enriched = stats.get("enriched", 0)
+                                b_errors = stats.get("errors", 0)
+                                b_merged = stats.get("merged", 0)
+                                progress["enriched"] += b_enriched
+                                progress["errors"] += b_errors
+                                progress["merged"] += b_merged
+                                progress["not_found"] += max(
+                                    0, len(batch) - b_enriched - b_errors - b_merged
+                                )
                             else:
                                 progress["errors"] += len(batch)
                             logger.info(
@@ -363,6 +385,12 @@ def _run_enrich_catalog(task):
             # work, distinguishable from a full run in crawl_logs.
             progress["deadline_hit"] = deadline_hit
             clog.set_stats(progress)
+            # E3 L3 — a run that mostly failed is "degraded", not "success".
+            reason = silent_failure_reason(
+                progress, total=progress["total"], errors=progress["errors"]
+            )
+            if reason:
+                clog.mark_degraded(reason)
 
     return progress
 
@@ -373,10 +401,11 @@ def _run_enrich_catalog(task):
     soft_time_limit=BEATPORT_SOFT_TIME_LIMIT,
     time_limit=3300,
 )
+@cron_monitored("workers.tasks.enrich_catalog_beatport", time_limit=3300)
 def enrich_catalog_beatport(self, batch_size: int = 0, *, genre_only: bool = False):
     """
-    Enrichit les entrées catalog via Beatport (concurrent async scraping).
-    Uses 2 concurrent scrapers with Redis caching.
+    Enrichit les entrées catalog via Beatport (API v4, concurrent async).
+    Uses 2 concurrent API calls with Redis caching.
     Single-instance: a Redis lock skips the run if another one is in flight
     (beat run vs admin-triggered run, or broker re-delivery).
 
@@ -416,7 +445,7 @@ def _run_enrich_catalog_beatport(task, batch_size: int, *, genre_only: bool = Fa
     ImageService.ensure_bucket(BUCKET_CATALOG)
     ImageService.ensure_bucket(BUCKET_ALBUM)
 
-    from workers.crawl_logger import CrawlLogger
+    from workers.crawl_logger import CrawlLogger, silent_failure_reason
 
     with Session(engine) as log_session:
         with CrawlLogger(
@@ -446,10 +475,14 @@ def _run_enrich_catalog_beatport(task, batch_size: int, *, genre_only: bool = Fa
                 "errors": 0,
                 "merged": 0,
                 "total": 0,
+                "skipped": 0,
             }
+            # E3 — run-wide stop reported by a batch (429 / no token / daily
+            # cap): the drain ends like a deadline exit, nothing stamped beyond.
+            aborted_reason = None
 
             async def _async_enrich():
-                nonlocal deadline_hit
+                nonlocal deadline_hit, aborted_reason
 
                 from datetime import datetime, timezone
 
@@ -511,6 +544,7 @@ def _run_enrich_catalog_beatport(task, batch_size: int, *, genre_only: bool = Fa
                                 progress["not_found"] += stats.get("not_found", 0)
                                 progress["errors"] += stats.get("errors", 0)
                                 progress["merged"] += stats.get("merged", 0)
+                                progress["skipped"] += stats.get("skipped", 0)
                             else:
                                 progress["errors"] += len(batch)
                             logger.info(
@@ -518,6 +552,21 @@ def _run_enrich_catalog_beatport(task, batch_size: int, *, genre_only: bool = Fa
                                 min(i + 50, progress["total"]),
                                 progress["total"],
                             )
+                            # E3 — the batch met a run-wide stop: the next batch
+                            # would only fail (or be skipped) the same way.
+                            # Same exit as the AV9 deadline: the work committed
+                            # so far stays, the entries never reached are left
+                            # untouched (E1-eligible), the lock is released by
+                            # the caller's finally.
+                            if stats.get("aborted"):
+                                aborted_reason = stats["aborted"]
+                                logger.warning(
+                                    "enrich_catalog_beatport stopped early "
+                                    "(%s); partial stats: %s",
+                                    aborted_reason,
+                                    progress,
+                                )
+                                break
 
             # Catch the soft limit so the run ends cleanly (status success) with
             # the partial stats flushed, and the Redis lock is released by the
@@ -547,9 +596,121 @@ def _run_enrich_catalog_beatport(task, batch_size: int, *, genre_only: bool = Fa
             # Observability (AV9): a deadline exit is a SUCCESS with partial
             # work, distinguishable from a full run in crawl_logs.
             result["deadline_hit"] = deadline_hit
+            result["aborted_reason"] = aborted_reason
             # Recorded in crawl_logs so a genre-classify run is distinguishable
             # from a normal drain in monitoring (A3-01 observability).
             result["genre_only"] = genre_only
             clog.set_stats(result)
+            # E3 L3 — never "success" for a drain that did no real work: a
+            # run-wide stop (429, no token) or a run mostly in error is
+            # recorded "degraded" and raises a Sentry warning (the 26-day
+            # silent outage of 2026-11 stayed "success" throughout).
+            # The daily call cap is NOT a failure: it is the deliberate
+            # account guard, expected to bind in normal operation (24 h drain
+            # at 550 titles/h, 1-4 calls each). Flagging it would bury the
+            # real outages in daily noise — the run stays "success" with
+            # aborted_reason="daily_cap" in its stats.
+            if aborted_reason == DAILY_CAP_ABORT_REASON:
+                logger.info(
+                    "enrich_catalog_beatport: daily call cap reached, drain "
+                    "paused until the next UTC day"
+                )
+            if aborted_reason and aborted_reason != DAILY_CAP_ABORT_REASON:
+                clog.mark_degraded(f"aborted: {aborted_reason}")
+            else:
+                reason = silent_failure_reason(
+                    result, total=result["total"], errors=result["errors"]
+                )
+                if reason:
+                    clog.mark_degraded(reason)
 
     return result
+
+
+# E3 L3 — proactive Beatport token renewal. The drain renews on demand, but a
+# token that silently stopped refreshing (bad password, circuit open) was only
+# discovered when the next drain failed. Renewing every 6 h, then proving the
+# token with GET /my/account, turns that into an "error" crawl_logs row + a
+# Sentry event (L1's auth module reports its own failures) hours before the
+# drain needs it. Scheduled at :40 to stay clear of the drain's :00 slot.
+REFRESH_BEATPORT_TOKEN_TIME_LIMIT = 120
+
+
+@celery_app.task(
+    name="workers.tasks.refresh_beatport_token",
+    bind=True,
+    soft_time_limit=90,
+    time_limit=REFRESH_BEATPORT_TOKEN_TIME_LIMIT,
+)
+@cron_monitored(
+    "workers.tasks.refresh_beatport_token",
+    time_limit=REFRESH_BEATPORT_TOKEN_TIME_LIMIT,
+)
+def refresh_beatport_token(self):
+    """Renew the Beatport API token and check it against /my/account.
+
+    No lock: the auth module serialises renewals itself (lock:beatport_auth).
+    No autoretry: a failure IS the signal; the next slot is 6 h away and the
+    drain still renews on demand in between.
+    """
+    return _run_refresh_beatport_token(self)
+
+
+def _run_refresh_beatport_token(task):
+    import requests
+    from sqlalchemy.orm import Session
+
+    sys.path.insert(0, "/app")
+    from beatport.auth import (
+        API_BASE,
+        HTTP_TIMEOUT,
+        USER_AGENT,
+        BeatportAuthError,
+        get_auth,
+    )
+    from workers.crawl_logger import CrawlLogger
+    from workers.db import get_engine
+
+    engine = get_engine()
+    with Session(engine) as log_session:
+        with CrawlLogger(
+            log_session,
+            task_type="beatport_auth",
+            source="beatport",
+            celery_task_id=task.request.id,
+        ) as clog:
+            auth = get_auth()
+            if not auth.has_credentials():
+                # Not configured (local / pre-rollout): nothing to renew, and
+                # not a failure — the drain reports the missing token itself.
+                stats = {"skipped": "no_credentials"}
+                clog.set_stats(stats)
+                return stats
+
+            # Raises BeatportAuthError on failure → "error" row + task failure.
+            renewed = auth.refresh()
+            expires_in_s = max(0, int(renewed["expires_at"] - time.time()))
+
+            # Prove the fresh token works on a real authenticated endpoint.
+            token = auth.get_access_token()
+            resp = requests.get(
+                f"{API_BASE}/my/account",
+                headers={"Authorization": f"Bearer {token}", "User-Agent": USER_AGENT},
+                timeout=HTTP_TIMEOUT,
+            )
+            if resp.status_code != 200:
+                if resp.status_code == 401:
+                    # A token Beatport refuses must not be served to the drain.
+                    auth.invalidate(token)
+                raise BeatportAuthError(
+                    f"Beatport /my/account answered HTTP {resp.status_code} "
+                    "right after a token renewal"
+                )
+
+            stats = {
+                "action": renewed["action"],
+                "expires_in_s": expires_in_s,
+                "account_ok": True,
+            }
+            clog.set_stats(stats)
+            return stats

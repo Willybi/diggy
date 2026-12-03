@@ -146,15 +146,44 @@ _ID_MARKERS = {"id", "id - id", "?", "??", "unknown", ""}
 # Residential-IP defaults. TrackID detail (host-side): the spider proved 1 req/s
 # polite; the ladder backs off further on a throttle. Deezer (container): the C9
 # lesson — a sustained residential Deezer pace gets rate-limited, so 1 rps + the
-# driver's cooldown clears it. Beatport (container): the probe proved 6 rps with
-# 0×403, kept at a prudent 4 (mirror backfill_beatport). Executor width caps the
-# residential CPU pic (Essentia is CPU-bound).
+# driver's cooldown clears it. Beatport (container): since E3 the API v4 quota
+# belongs to the ACCOUNT, shared with the VPS drain (the old 4 rps rested on an
+# HTML-scraping IP probe, obsolete) — prudent 1 rps (mirror backfill_beatport).
+# Executor width caps the residential CPU pic (Essentia is CPU-bound).
 DEFAULT_DETAIL_RATE = 1.0
 DEFAULT_DEEZER_RATE = 1.0
 DEFAULT_DEEZER_CONCURRENCY = 5
-DEFAULT_BEATPORT_RATE = 4.0
+DEFAULT_BEATPORT_RATE = 1.0
 DEFAULT_BEATPORT_CONCURRENCY = 6
 DEFAULT_EXECUTOR_WORKERS = 2
+
+# E3 — Beatport API v4 needs the account credentials inside the container. They are
+# passed by NAME only (``docker run -e NAME``: Docker copies the value from this
+# process's environment), so the secret never appears in the command line, in a
+# file or in a log. Unset on the host → unset in the container.
+BEATPORT_PASSTHROUGH_ENV = (
+    "BEATPORT_USERNAME",
+    "BEATPORT_PASSWORD",
+    "BEATPORT_DAILY_REQUEST_CAP",
+)
+
+
+def beatport_env_flags():
+    """``docker run`` flags forwarding the Beatport credentials by name (no value)."""
+    flags = []
+    for name in BEATPORT_PASSTHROUGH_ENV:
+        flags += ["-e", name]
+    return flags
+
+
+def beatport_credentials_missing(environ=None):
+    """Names of the REQUIRED Beatport credentials absent from ``environ``."""
+    environ = os.environ if environ is None else environ
+    return [
+        name
+        for name in ("BEATPORT_USERNAME", "BEATPORT_PASSWORD")
+        if not (environ.get(name) or "").strip()
+    ]
 
 
 def is_id_track(title, artist):
@@ -697,6 +726,7 @@ def _docker_run(workdir, *, deezer_rate, deezer_concurrency, beatport_rate,
         "-e", f"BEATPORT_RATE={beatport_rate}",
         "-e", f"BEATPORT_CONCURRENCY={beatport_concurrency}",
         "-e", f"HYDRATE_EXECUTOR_WORKERS={executor_workers}",
+        *beatport_env_flags(),
     ]
     subprocess.run(
         [
@@ -875,6 +905,15 @@ def main(args):
         _write_csv(os.path.join(workdir, DRIVER_CSV), driver_rows, DRIVER_CSV_FIELDS)
 
         # 3. DRIVER — enrich every track in the prod server image (real matchers + EffNet)
+        missing = beatport_credentials_missing()
+        if missing:
+            # Beatport is a secondary enrichment: hydrate anyway. The first Beatport
+            # call will raise BeatportAuthUnavailable and the driver disables
+            # Beatport for the batch (records emitted with beatport null).
+            print(
+                f"[driver] WARNING: {', '.join(missing)} not set — Beatport will be "
+                "skipped for this batch (beatport null, retried later by the VPS drain)."
+            )
         _docker_build()
         _docker_run(
             workdir,
@@ -1002,8 +1041,9 @@ def _build_parser():
         dest="beatport_rate",
         type=float,
         default=DEFAULT_BEATPORT_RATE,
-        help=f"BEATPORT_RATE for the container (default {DEFAULT_BEATPORT_RATE}; the "
-        "probe proved 6 rps with 0x403, keep a margin). NEVER raise the PROD rate.",
+        help=f"BEATPORT_RATE for the container (default {DEFAULT_BEATPORT_RATE}). The "
+        "Beatport account quota is SHARED with the VPS drain: keep it low, or pause the "
+        "VPS drain. NEVER raise the PROD rate.",
     )
     parser.add_argument(
         "--beatport-concurrency",

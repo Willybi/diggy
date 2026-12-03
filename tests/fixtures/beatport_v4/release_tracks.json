@@ -1,0 +1,43 @@
+{
+  "results": [
+    {
+      "id": 3001,
+      "name": "Midnight Circuit",
+      "mix_name": "Original Mix",
+      "artists": [{"id": 101, "name": "Synthwave Runner"}],
+      "bpm": 126,
+      "key": {"name": "A Minor", "camelot_number": 8, "camelot_letter": "A"},
+      "isrc": "GBAAA2400001",
+      "genre": {"id": 5, "name": "House"},
+      "publish_date": "2024-03-15",
+      "length_ms": 420000,
+      "release": {
+        "id": 4001,
+        "name": "Neon Dreams EP",
+        "label": {"id": 201, "name": "Future Sounds"},
+        "image": {"dynamic_uri": "https://geo-media.beatport.com/image/neon-dreams/{w}x{h}.jpg"}
+      }
+    },
+    {
+      "id": 3003,
+      "name": "Midnight Circuit",
+      "mix_name": "Retro Pulse Remix",
+      "artists": [{"id": 101, "name": "Synthwave Runner"}],
+      "bpm": 124,
+      "key": {"name": "C Major", "camelot_number": 8, "camelot_letter": "B"},
+      "isrc": "GBAAA2400003",
+      "genre": {"id": 5, "name": "House"},
+      "publish_date": "2024-03-15",
+      "length_ms": 401000,
+      "release": {
+        "id": 4001,
+        "name": "Neon Dreams EP",
+        "label": {"id": 201, "name": "Future Sounds"},
+        "image": {"dynamic_uri": "https://geo-media.beatport.com/image/neon-dreams/{w}x{h}.jpg"}
+      }
+    }
+  ],
+  "page": 1,
+  "per_page": 100,
+  "count": 2
+}

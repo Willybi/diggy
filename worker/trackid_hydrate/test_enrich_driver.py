@@ -15,6 +15,7 @@ import asyncio
 from worker.trackid_hydrate.enrich_driver import (
     _is_id_track,
     _match_artist,
+    beatport_stop_reason,
     build_found_record,
     build_record,
     classify_deezer_error,
@@ -513,3 +514,98 @@ def test_process_row_not_found_carries_no_enrichment_keys():
     assert rec == build_record(7, 2, "not_found", None)
     assert "beatport" not in rec
     assert "bpm" not in rec
+
+
+# ── E3: run-wide Beatport stop (API v4) ──
+
+
+class BeatportHTTPError(Exception):
+    """Stand-in for workers.async_http.BeatportHTTPError (no server import)."""
+
+    def __init__(self, status_code, path="/x"):
+        self.status_code = status_code
+        self.path = path
+        super().__init__(f"fake beatport {status_code}")
+
+
+class BeatportStopError(BeatportHTTPError):
+    reason = "stopped"
+
+
+class BeatportRateLimited(BeatportStopError):
+    reason = "rate_limited"
+
+
+class BeatportAuthUnavailable(BeatportStopError):
+    reason = "auth_unavailable"
+
+
+class BeatportDailyCapReached(BeatportStopError):
+    reason = "daily_cap"
+
+
+def test_beatport_stop_reason_classifies_the_three_stop_errors():
+    assert beatport_stop_reason(BeatportRateLimited(429)) == "rate_limited"
+    assert beatport_stop_reason(BeatportAuthUnavailable(401)) == "auth_unavailable"
+    assert beatport_stop_reason(BeatportDailyCapReached(0)) == "daily_cap"
+    # Any other Beatport error / exception is not a run-wide stop.
+    assert beatport_stop_reason(BeatportHTTPError(503)) is None
+    assert beatport_stop_reason(_FakeHTTPError(429)) is None
+    assert beatport_stop_reason(ValueError("x")) is None
+
+
+def _run_rows(rows, beatport_fn):
+    """Drive several found rows SEQUENTIALLY on one shared counters dict."""
+    counts = new_counts()
+    recs = []
+    for row in rows:
+        recs.append(
+            asyncio.run(
+                process_row(
+                    row,
+                    _search_returning({"id": 9}),
+                    _fetch_returning(_found_track()),
+                    counts,
+                    beatport_fn=beatport_fn,
+                )
+            )
+        )
+    return recs, counts
+
+
+def _beatport_counting(exc):
+    calls = {"n": 0}
+
+    async def beatport_fn(title, artist, isrc):
+        calls["n"] += 1
+        raise exc
+
+    return beatport_fn, calls
+
+
+def test_process_row_beatport_stop_disables_beatport_for_the_batch():
+    for exc in (
+        BeatportRateLimited(429),
+        BeatportAuthUnavailable(401),
+        BeatportDailyCapReached(0),
+    ):
+        beatport_fn, calls = _beatport_counting(exc)
+        recs, counts = _run_rows([_found_row(), _found_row(), _found_row()], beatport_fn)
+        # Every record is still emitted, with a null beatport (E1: nothing marked).
+        assert [r["status"] for r in recs] == ["found"] * 3
+        assert all(r["beatport"] is None and r["key"] is None for r in recs)
+        # Beatport called ONCE: the stop disables it for the following rows.
+        assert calls["n"] == 1
+        assert counts["bp_stop"] == exc.reason
+        assert counts["bp_stopped"] == 1
+        assert counts["bp_skipped"] == 2
+        assert counts["bp_outage"] == 0  # a stop is not counted as an outage
+
+
+def test_process_row_other_beatport_error_keeps_outage_handling():
+    beatport_fn, calls = _beatport_counting(BeatportHTTPError(503))
+    recs, counts = _run_rows([_found_row(), _found_row()], beatport_fn)
+    assert calls["n"] == 2  # no stop: every row still tries Beatport
+    assert counts["bp_outage"] == 2
+    assert counts["bp_stop"] is None
+    assert counts["bp_stopped"] == counts["bp_skipped"] == 0

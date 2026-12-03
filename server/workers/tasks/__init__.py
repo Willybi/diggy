@@ -8,7 +8,11 @@ from workers.tasks.artists import (
     sync_artists,
 )
 from workers.tasks.bpm import analyze_bpm_previews
-from workers.tasks.catalog import enrich_catalog, enrich_catalog_beatport
+from workers.tasks.catalog import (
+    enrich_catalog,
+    enrich_catalog_beatport,
+    refresh_beatport_token,
+)
 from workers.tasks.channels import autolink_official_channels
 from workers.tasks.cohort import recompute_artist_cohort
 from workers.tasks.genres import (
@@ -35,6 +39,7 @@ __all__ = [
     "crawl_single_playlist",
     "enrich_catalog",
     "enrich_catalog_beatport",
+    "refresh_beatport_token",
     "analyze_bpm_previews",
     "resolve_set_tracks",
     "recrawl_incomplete_sets",

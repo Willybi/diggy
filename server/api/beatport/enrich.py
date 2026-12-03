@@ -42,7 +42,7 @@ def enrich_from_beatport(entry, bp_track: dict, s3=None, session=None) -> bool:
         entry.bpm_source = "beatport"
         changed = True
 
-    # Key — already Camelot string from _normalize_track (e.g. "8A")
+    # Key — already Camelot string from _normalize_api_track (e.g. "8A")
     camelot = bp_track.get("key")
     if camelot and isinstance(camelot, str) and entry.key_source != "beatport":
         entry.key = camelot

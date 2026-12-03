@@ -66,7 +66,7 @@
               <td data-label="Statut">
                 <span class="at-pill" :class="statusPill(log.status)">
                   <AdminIcon v-if="log.status === 'running'" name="arc" :size="10" />
-                  {{ log.status }}
+                  {{ statusLabel(log.status) }}
                 </span>
               </td>
               <td class="at-tech at-tech--right" data-label="Durée">
@@ -127,6 +127,7 @@ const crawlFilters = [
   { label: 'Tous', value: '' },
   { label: 'Success', value: 'success' },
   { label: 'Error', value: 'error' },
+  { label: 'Degraded', value: 'degraded' },
   { label: 'Running', value: 'running' },
 ]
 const crawlTaskTypes = [
@@ -181,13 +182,20 @@ function setCrawlFilter(val) {
   fetchCrawlLogs()
 }
 
-// Canal de la pill de statut (D7) : success → --ok, error → --err, running → --run
-// (héberge l'arc), tout le reste neutre.
+// Canal de la pill de statut (D7) : success → --ok, error → --err, degraded → --warn
+// (E3 L4), running → --run (héberge l'arc), tout le reste neutre.
 function statusPill(status) {
   if (status === 'success') return 'at-pill--ok'
   if (status === 'error') return 'at-pill--err'
+  if (status === 'degraded') return 'at-pill--warn'
   if (status === 'running') return 'at-pill--run'
   return 'at-pill--neutral'
+}
+
+// Libellé de la pill : statut brut (journal technique), sauf « Dégradé » (E3 L4)
+// pour qu'un run terminé-mais-en-échec ne se lise pas comme un succès.
+function statusLabel(status) {
+  return status === 'degraded' ? 'Dégradé' : status
 }
 
 // Valeur d'une chip stats (D8) : nombres groupés fr-FR, booléens en toutes lettres

@@ -14,14 +14,13 @@ import hashlib
 import json
 import logging
 import os
-import re
 from datetime import datetime, timedelta, timezone
 
 import redis as redis_lib
 from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import ObjectDeletedError
-from workers.async_http import BeatportHTTPError, DeezerHTTPError
+from workers.async_http import BeatportHTTPError, BeatportStopError, DeezerHTTPError
 from workers.catalog_merge import CatalogEntryMerged
 
 logger = logging.getLogger(__name__)
@@ -622,52 +621,43 @@ async def enrich_deezer_batch(
 async def _search_beatport_async(
     pool, title: str, artist: str | None, isrc: str | None, rcache=None
 ) -> dict | None:
-    """Async Beatport search with ISRC-first strategy, artist validation, and release fallback."""
+    """Async Beatport search with ISRC-first strategy, artist validation, and release fallback.
+
+    E3 — reads the Beatport API v4 through ``pool.beatport_api_get`` (the HTML
+    scraping died behind Cloudflare on 2026-11-07). Strategies, order and match
+    guards are those of the scrape era, shared with the sync twin
+    ``BeatportClient`` through the pure helpers of ``beatport.client``:
+      1. ISRC lookup — only an ISRC-EQUAL result can win (``_pick_isrc_track``);
+      2. title+artist track search, artist+title validated (``_pick_best_track``);
+      3. release fallback — artist-matched release, then a remix-aware EXACT
+         title inside its tracklist (X3 guard: a release shares one beatport_id).
+    Any non-200 raises ``BeatportHTTPError`` (or one of its stop subclasses) so
+    the caller never mistakes an outage for a "not found" (E1); a 404 on a
+    release tracklist is the only definitive negative.
+    """
     import sys
-    import urllib.parse
 
     sys.path.insert(0, "/app")
 
     from beatport.client import (
+        ISRC_PAGE_SIZE,
+        RELEASE_TRACKS_PAGE_SIZE,
+        RELEASE_TRACKS_PATH,
+        SEARCH_PAGE_SIZE,
+        SEARCH_PATH,
+        TRACKS_PATH,
         _artist_matches,
-        _normalize_release_page_track,
-        _normalize_track,
+        _normalize_api_release,
+        _normalize_api_track,
         _pick_best_track,
+        _pick_isrc_track,
         _release_title_matches,
     )
 
-    def _extract_next_data(html: str) -> dict:
-        match = re.search(
-            r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
-            html,
-            re.DOTALL,
-        )
-        if not match:
-            return {}
-        return json.loads(match.group(1))
-
-    def _extract_queries(data: dict) -> list[dict]:
-        return (
-            data.get("props", {})
-            .get("pageProps", {})
-            .get("dehydratedState", {})
-            .get("queries", [])
-        )
-
-    def _extract_tracks(data: dict) -> list[dict]:
-        for query in _extract_queries(data):
-            state = query.get("state", {}).get("data", {})
-            if isinstance(state, dict) and "tracks" in state:
-                tracks_data = state["tracks"]
-                raw_list = (
-                    tracks_data.get("data", []) if isinstance(tracks_data, dict) else []
-                )
-                return raw_list[:10]
-        return []
-
-    async def _do_search(q: str) -> list[dict]:
+    async def _cached(key: str, fetch) -> list[dict]:
+        """Redis read-through cache (best-effort). Only non-empty results are
+        cached, so a miss is always re-asked on the next attempt."""
         if rcache:
-            key = _cache_key("tsearch", q)
             try:
                 cached = rcache.get(key)
                 if cached is not None:
@@ -675,119 +665,78 @@ async def _search_beatport_async(
             except Exception:
                 pass
 
-        path = f"/search?q={urllib.parse.quote(q)}&type=tracks"
-        resp = await pool.beatport_get(path)
-        if resp.status_code != 200:
-            raise BeatportHTTPError(resp.status_code, path)
-        data = _extract_next_data(resp.text)
-        raw = _extract_tracks(data)
-        results = [_normalize_track(t) for t in raw]
+        results = await fetch()
 
         if rcache and results:
-            key = _cache_key("tsearch", q)
             try:
                 rcache.setex(key, _BEATPORT_CACHE_TTL, json.dumps(results))
             except Exception:
                 pass
-
         return results
 
+    # Cache keys are VERSIONED ("…2"): an entry written by the HTML-scraping era
+    # must never be read back as an API result (different search engine, and the
+    # old ISRC lookup shared the free-text search key).
+
+    async def _isrc_lookup(code: str) -> list[dict]:
+        async def fetch():
+            data = await pool.beatport_api_get(
+                TRACKS_PATH, {"isrc": code, "per_page": ISRC_PAGE_SIZE}
+            )
+            return [_normalize_api_track(t) for t in (data.get("results") or [])]
+
+        return await _cached(_cache_key("isrc2", code), fetch)
+
+    async def _do_search(q: str) -> list[dict]:
+        async def fetch():
+            data = await pool.beatport_api_get(
+                SEARCH_PATH, {"q": q, "type": "tracks", "per_page": SEARCH_PAGE_SIZE}
+            )
+            return [_normalize_api_track(t) for t in (data.get("tracks") or [])]
+
+        return await _cached(_cache_key("tsearch2", q), fetch)
+
     async def _do_release_search(q: str) -> list[dict]:
-        if rcache:
-            key = _cache_key("rsearch", q)
-            try:
-                cached = rcache.get(key)
-                if cached is not None:
-                    return json.loads(cached)
-            except Exception:
-                pass
+        async def fetch():
+            data = await pool.beatport_api_get(
+                SEARCH_PATH,
+                {"q": q, "type": "releases", "per_page": SEARCH_PAGE_SIZE},
+            )
+            return [_normalize_api_release(r) for r in (data.get("releases") or [])]
 
-        path = f"/search?q={urllib.parse.quote(q)}&type=releases"
-        resp = await pool.beatport_get(path)
-        if resp.status_code != 200:
-            raise BeatportHTTPError(resp.status_code, path)
-        data = _extract_next_data(resp.text)
-        releases = []
-        for query in _extract_queries(data):
-            state = query.get("state", {}).get("data", {})
-            if isinstance(state, dict) and "releases" in state:
-                releases_data = state["releases"]
-                raw_list = (
-                    releases_data.get("data", [])
-                    if isinstance(releases_data, dict)
-                    else []
+        return await _cached(_cache_key("rsearch2", q), fetch)
+
+    async def _fetch_release_tracks(release_id) -> list[dict]:
+        if not release_id:
+            # No id → nothing to fetch (no match, no wasted request).
+            return []
+
+        async def fetch():
+            try:
+                data = await pool.beatport_api_get(
+                    RELEASE_TRACKS_PATH.format(release_id=release_id),
+                    {"per_page": RELEASE_TRACKS_PAGE_SIZE},
                 )
-                for r in raw_list[:10]:
-                    releases.append(
-                        {
-                            "id": r.get("release_id"),
-                            "name": r.get("release_name"),
-                            "artists": [
-                                {"id": a.get("artist_id"), "name": a.get("artist_name")}
-                                for a in (r.get("artists") or [])
-                            ],
-                        }
-                    )
-                break
+            except BeatportHTTPError as e:
+                if e.status_code == 404:
+                    # A 404 is a DEFINITIVE "this release does not exist", NOT a
+                    # transient outage (429 / 5xx). Return no tracks so the
+                    # fallback resolves to not_found and the row gets
+                    # _mark_searched (then the normal E1 retry → abandon)
+                    # instead of staying never_tried and being re-picked every
+                    # drain forever (the 85%-waste clog, 2026-10-11).
+                    return []
+                raise
+            return [_normalize_api_track(t) for t in (data.get("results") or [])]
 
-        if rcache and releases:
-            key = _cache_key("rsearch", q)
-            try:
-                rcache.setex(key, _BEATPORT_CACHE_TTL, json.dumps(releases))
-            except Exception:
-                pass
+        return await _cached(f"bp:reltracks2:{release_id}", fetch)
 
-        return releases
-
-    async def _fetch_release_tracks(release_name: str, release_id: int) -> list[dict]:
-        cache_key = f"bp:reltracks:{release_id}"
-        if rcache:
-            try:
-                cached = rcache.get(cache_key)
-                if cached is not None:
-                    return json.loads(cached)
-            except Exception:
-                pass
-
-        slug = re.sub(r"[^a-z0-9]+", "-", (release_name or "").lower()).strip("-")
-        if not slug or not release_id:
-            # Missing release name/id → the URL would be "/release//{id}", a
-            # guaranteed 404. Skip the doomed fetch (no match, no wasted request).
-            return []
-        path = f"/release/{slug}/{release_id}"
-        resp = await pool.beatport_get(path)
-        if resp.status_code == 404:
-            # A release-page 404 is a DEFINITIVE "this release does not exist",
-            # NOT a transient outage (403 Cloudflare / 429 / 5xx). Return no
-            # tracks so the fallback resolves to not_found and the row gets
-            # _mark_searched (then follows the normal 30/90-day E1 retry →
-            # abandon) instead of staying never_tried and being re-picked every
-            # drain forever (the 85%-waste clog, 2026-10-11).
-            return []
-        if resp.status_code != 200:
-            raise BeatportHTTPError(resp.status_code, path)
-        data = _extract_next_data(resp.text)
-        tracks = []
-        for query in _extract_queries(data):
-            state = query.get("state", {}).get("data", {})
-            if isinstance(state, dict) and "results" in state:
-                tracks = [_normalize_release_page_track(t) for t in state["results"]]
-                break
-
-        if rcache and tracks:
-            try:
-                rcache.setex(cache_key, _BEATPORT_CACHE_TTL, json.dumps(tracks))
-            except Exception:
-                pass
-
-        return tracks
-
-    # Strategy 1: ISRC search (most reliable)
+    # Strategy 1: ISRC lookup (most reliable)
     if isrc:
-        results = await _do_search(isrc)
-        for t in results:
-            if t.get("isrc") == isrc:
-                return t
+        results = await _isrc_lookup(isrc)
+        match = _pick_isrc_track(results, isrc, title, artist)
+        if match:
+            return match
 
     # Strategy 2: title+artist track search WITH artist validation
     if title:
@@ -804,7 +753,7 @@ async def _search_beatport_async(
         for rel in releases:
             if not _artist_matches(rel.get("artists", []), artist):
                 continue
-            tracks = await _fetch_release_tracks(rel["name"], rel["id"])
+            tracks = await _fetch_release_tracks(rel.get("id"))
             for t in tracks:
                 if _release_title_matches(t, title):
                     return t
@@ -824,6 +773,13 @@ async def enrich_beatport_batch(
         entries: list of CatalogEntry objects missing beatport_id
         pool: HttpPool instance (already entered)
         s3: boto3 S3 client
+
+    Returns ``{enriched, not_found, errors, merged, skipped, aborted}``.
+    ``aborted`` is None, or the reason of the run-wide stop met during the batch
+    (``rate_limited`` | ``auth_unavailable`` | ``daily_cap``, first one wins):
+    the caller must stop draining. ``skipped`` counts the entries that never
+    reached Beatport because of it — like an outage they are NOT marked
+    searched (E1), so they stay eligible for the next run.
     """
     import sys
 
@@ -835,6 +791,11 @@ async def enrich_beatport_batch(
     not_found = 0
     errors = 0
     merged = 0
+    skipped = 0
+    # E3 — run-wide stop shared by the concurrent _enrich_one. Seeded from the
+    # pool so a batch handed an already-stopped pool skips everything at once.
+    pool_stop = getattr(pool, "beatport_stop", None)
+    abort = {"reason": pool_stop.reason if isinstance(pool_stop, BeatportStopError) else None}
 
     # X4.a — validate against the artists the UI shows (catalog_artists M2M),
     # not the flat catalog.artist column. Loaded ONCE, synchronously, before the
@@ -843,7 +804,13 @@ async def enrich_beatport_batch(
     m2m_names = _load_m2m_artist_names(session, entries) if session is not None else {}
 
     async def _enrich_one(entry):
-        nonlocal enriched, not_found, errors, merged
+        nonlocal enriched, not_found, errors, merged, skipped
+        # E3 — a sibling already stopped the drain: leave without any API call
+        # (not an error, not an attempt). The entries already queued on the rate
+        # limiter are caught by the pool's own short-circuit instead (below).
+        if abort["reason"] is not None:
+            skipped += 1
+            return
         # A row deleted mid-batch by a concurrent merge → any lazy attribute
         # access on it raises ObjectDeletedError. Resolve the PK ONCE, up front,
         # under guard: a benign per-entry race must never bubble out of the
@@ -881,8 +848,20 @@ async def enrich_beatport_batch(
             else:
                 not_found += 1
             _mark_searched(entry, "beatport", datetime.now(timezone.utc))
+        except BeatportStopError as e:
+            # E3 — 429 / no token / daily cap: stop the whole drain (first
+            # reason wins). Like any outage, nothing is marked searched. The
+            # entry whose own call hit the condition is an error; the ones the
+            # pool short-circuited (no network call made) are merely skipped.
+            if abort["reason"] is None:
+                abort["reason"] = e.reason
+            if e.short_circuit:
+                skipped += 1
+            else:
+                logger.warning("Beatport stop for catalog %s: %s", entry_id, e)
+                errors += 1
         except BeatportHTTPError as e:
-            # Beatport outage (e.g. 403 Cloudflare), not a "not found": leave
+            # Beatport outage (e.g. 5xx), not a "not found": leave
             # beatport_searched_at unset so the entry is retried next drain — an
             # outage must not burn one of the 3 re-scan attempts (twin of the
             # Deezer guard above).
@@ -904,4 +883,11 @@ async def enrich_beatport_batch(
     # Process concurrently (rate limiter handles concurrency cap at 2)
     await asyncio.gather(*[_enrich_one(e) for e in entries])
 
-    return {"enriched": enriched, "not_found": not_found, "errors": errors, "merged": merged}
+    return {
+        "enriched": enriched,
+        "not_found": not_found,
+        "errors": errors,
+        "merged": merged,
+        "skipped": skipped,
+        "aborted": abort["reason"],
+    }

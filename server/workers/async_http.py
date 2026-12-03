@@ -10,23 +10,24 @@ Usage:
         pool = HttpPool()
         async with pool:
             data = await pool.deezer_get("/track/123")
-            page = await pool.beatport_get("/search?q=test")
+            found = await pool.beatport_api_get(
+                "/catalog/search/", {"q": "test", "type": "tracks"}
+            )
 """
 
 import asyncio
 import logging
 import os
-import threading
-from concurrent.futures import ThreadPoolExecutor
+import sys
+from datetime import datetime, timezone
 
 import httpx
-from curl_cffi import requests as curl_requests
 from workers.rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
 
 DEEZER_API = "https://api.deezer.com"
-BEATPORT_URL = "https://www.beatport.com"
+REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
 
 # Configurable via env vars
 HTTP_TIMEOUT = float(os.environ.get("HTTP_TIMEOUT", "20.0"))
@@ -36,6 +37,22 @@ HTTP_MAX_CONNECTIONS = int(os.environ.get("HTTP_MAX_CONNECTIONS", "20"))
 # Retry config
 MAX_RETRIES = 3
 RETRY_BACKOFF = [1.0, 2.0, 4.0]
+
+# E3 — Beatport API v4 daily call budget. Every HTTP request sent to the API
+# (the 401 replay included) increments a per-UTC-day Redis counter shared by the
+# api and both workers; past the cap the call is refused BEFORE reaching
+# Beatport. The token belongs to a personal Beatport account: a runaway drain
+# must never be what gets it flagged. Read at call time, so an `.env` change
+# only needs a worker recreate, not a code deploy.
+BEATPORT_DAILY_CAP_DEFAULT = 15000
+BEATPORT_DAILY_KEY = "beatport:api_calls:{day}"
+_BEATPORT_DAILY_KEY_TTL = 2 * 24 * 3600
+
+# Redis socket timeouts: fail fast so a Redis outage never stalls a drain.
+_REDIS_TIMEOUT = 1.0
+
+# Warn once per process when the daily counter falls open (Redis unreachable).
+_daily_cap_warned = False
 
 
 class DeezerHTTPError(Exception):
@@ -52,9 +69,9 @@ class DeezerHTTPError(Exception):
 
 
 class BeatportHTTPError(Exception):
-    """Beatport returned a non-200 status (e.g. a 403 Cloudflare block/outage).
+    """Beatport returned a non-200 status (outage, 5xx, unexpected 4xx).
 
-    Twin of :class:`DeezerHTTPError`: lets callers distinguish a scrape failure
+    Twin of :class:`DeezerHTTPError`: lets callers distinguish an API failure
     from a legitimate empty result, so entries are not marked as searched during
     a Beatport outage.
     """
@@ -65,12 +82,91 @@ class BeatportHTTPError(Exception):
         super().__init__(f"Beatport returned {status_code} on {path}")
 
 
+class BeatportStopError(BeatportHTTPError):
+    """A Beatport failure that must STOP the whole drain, not just one row.
+
+    The three subclasses below are run-wide conditions (rate limited, no usable
+    token, daily budget spent): the next row would fail the same way — or, for a
+    429, keep hammering an API that already asked us to back off. They stay
+    ``BeatportHTTPError`` subclasses on purpose, so every existing caller that
+    catches ``BeatportHTTPError`` (the batch, the local tools) already treats
+    them as an outage: no ``_mark_searched``, the row stays E1-eligible.
+
+    ``short_circuit`` is True when the error was raised WITHOUT any network
+    call, because an earlier call of the same :class:`HttpPool` had already
+    tripped the stop — the batch counts those rows as ``skipped``.
+    """
+
+    reason = "stopped"
+
+    def __init__(self, status_code: int, path: str, *, short_circuit: bool = False):
+        super().__init__(status_code, path)
+        self.short_circuit = short_circuit
+
+
+class BeatportRateLimited(BeatportStopError):
+    """Beatport answered 429. Never retried in a loop: the drain stops."""
+
+    reason = "rate_limited"
+
+
+class BeatportAuthUnavailable(BeatportStopError):
+    """No usable bearer token: login/refresh failed, the auth circuit breaker is
+    open, or a 401 survived one token renewal. Wraps ``BeatportAuthError`` /
+    ``BeatportCircuitOpen`` from ``beatport.auth`` (as ``__cause__``)."""
+
+    reason = "auth_unavailable"
+
+
+class BeatportDailyCapReached(BeatportStopError):
+    """The ``BEATPORT_DAILY_REQUEST_CAP`` budget of the UTC day is spent."""
+
+    reason = "daily_cap"
+
+
+def _beatport_daily_cap() -> int:
+    try:
+        return int(
+            os.environ.get("BEATPORT_DAILY_REQUEST_CAP", BEATPORT_DAILY_CAP_DEFAULT)
+        )
+    except ValueError:
+        return BEATPORT_DAILY_CAP_DEFAULT
+
+
+def _warn_daily_cap_fail_open(exc: Exception) -> None:
+    global _daily_cap_warned
+    if not _daily_cap_warned:
+        _daily_cap_warned = True
+        logger.warning(
+            "Beatport daily call cap not enforced (Redis unavailable), "
+            "failing open: %s",
+            type(exc).__name__,
+        )
+
+
+def _beatport_auth_module():
+    """``beatport.auth`` (lazy: the ``beatport`` package lives in the api
+    package, on ``/app`` in the shared image — same pattern as enrichment.py)."""
+    if "/app" not in sys.path:
+        sys.path.insert(0, "/app")
+    import beatport.auth as auth_mod
+
+    return auth_mod
+
+
 class HttpPool:
     """Async HTTP client pool with per-source rate limiting and retry."""
 
     def __init__(self, limiter: RateLimiter | None = None):
         self.limiter = limiter or RateLimiter()
         self._client: httpx.AsyncClient | None = None
+        # E3 — run-wide Beatport stop: the FIRST stop condition met by any call
+        # of this pool. Every later Beatport call short-circuits without touching
+        # the network. A pool lives for one task run, so the next run (the next
+        # hourly drain) starts clean.
+        self.beatport_stop: BeatportStopError | None = None
+        # Lazily-created async Redis client for the daily call counter.
+        self._bp_redis = None
 
     async def __aenter__(self):
         self._client = httpx.AsyncClient(
@@ -80,39 +176,18 @@ class HttpPool:
                 max_connections=HTTP_MAX_CONNECTIONS, max_keepalive_connections=10
             ),
         )
-        # Beatport scraping runs curl_cffi (a sync client) in a threadpool.
-        # The executor width is env-tunable via BEATPORT_CONCURRENCY (SAME env +
-        # default 2 as the rate limiter's beatport semaphore — see rate_limiter.py
-        # — so executor width and the concurrency cap stay aligned). Default 2 →
-        # PROD is unchanged. The LOCAL residential-IP scraper posts it higher.
-        bp_concurrency = int(os.environ.get("BEATPORT_CONCURRENCY", "2"))
-        # curl_cffi Sessions are NOT thread-safe, so each executor thread gets its
-        # OWN session (thread-local) instead of one shared instance. At the default
-        # width of 2 this is functionally identical to before — just 2 thread-local
-        # sessions rather than 1 shared — and it stays correct when the width is
-        # raised above 2. threading.local can't enumerate its per-thread values, so
-        # we also track every created session in a lock-guarded list to close them
-        # all on exit.
-        self._bp_local = threading.local()
-        self._bp_sessions: list = []
-        self._bp_sessions_lock = threading.Lock()
-        self._bp_executor = ThreadPoolExecutor(max_workers=bp_concurrency)
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         if self._client:
             await self._client.aclose()
             self._client = None
-        if hasattr(self, "_bp_sessions"):
-            with self._bp_sessions_lock:
-                for session in self._bp_sessions:
-                    try:
-                        session.close()
-                    except Exception:
-                        pass
-                self._bp_sessions.clear()
-        if hasattr(self, "_bp_executor"):
-            self._bp_executor.shutdown(wait=False)
+        if self._bp_redis is not None:
+            try:
+                await self._bp_redis.aclose()
+            except Exception:
+                pass
+            self._bp_redis = None
         return False
 
     async def _request_with_retry(
@@ -177,37 +252,127 @@ class HttpPool:
             raise DeezerHTTPError(resp.status_code, path)
         return resp.json()
 
-    # ── Beatport ──
+    # ── Beatport (API v4, E3) ──
+    #
+    # Since 2026-11-07 Cloudflare challenges every www.beatport.com page, which
+    # killed the HTML scraping. The JSON API is not behind that challenge but
+    # needs an OAuth bearer token, owned by beatport.auth (lot L1).
 
-    async def beatport_get(self, path: str) -> httpx.Response:
-        """GET request to Beatport via curl_cffi in threadpool (bypasses Cloudflare TLS fingerprinting).
-        Returns an httpx.Response-compatible object."""
-        url = f"{BEATPORT_URL}{path}"
-        loop = asyncio.get_event_loop()
+    def _stop(self, exc: BeatportStopError) -> BeatportStopError:
+        """Record the run-wide stop (first one wins) and return ``exc``."""
+        if self.beatport_stop is None:
+            self.beatport_stop = exc
+            logger.warning(
+                "Beatport stopped (%s) on %s: the remaining Beatport calls of "
+                "this run are skipped",
+                exc.reason,
+                exc.path,
+            )
+        return exc
 
+    def _check_stopped(self, path: str) -> None:
+        """Short-circuit (no network) once a stop condition was met."""
+        stop = self.beatport_stop
+        if stop is not None:
+            raise type(stop)(stop.status_code, path, short_circuit=True)
+
+    async def _count_daily_call(self, path: str) -> None:
+        """Count one Beatport API request against the UTC-day budget.
+
+        Fail-open: a Redis outage must never stop the drain (the per-second
+        rate limiter still bounds it) — warned once per process.
+        """
+        try:
+            if self._bp_redis is None:
+                import redis.asyncio as redis_async
+
+                self._bp_redis = redis_async.from_url(
+                    REDIS_URL,
+                    socket_connect_timeout=_REDIS_TIMEOUT,
+                    socket_timeout=_REDIS_TIMEOUT,
+                )
+            day = datetime.now(timezone.utc).strftime("%Y%m%d")
+            key = BEATPORT_DAILY_KEY.format(day=day)
+            count = int(await self._bp_redis.incr(key))
+            if count == 1:
+                await self._bp_redis.expire(key, _BEATPORT_DAILY_KEY_TTL)
+        except Exception as exc:  # fail-open: Redis down must not stop the drain
+            _warn_daily_cap_fail_open(exc)
+            return
+        if count > _beatport_daily_cap():
+            raise self._stop(BeatportDailyCapReached(0, path))
+
+    async def _beatport_token(self, path: str) -> str:
+        """Bearer token from ``beatport.auth``. The call is sync and may refresh
+        or log in over the network, so it runs off the event loop."""
+        auth_mod = _beatport_auth_module()
+        loop = asyncio.get_running_loop()
+        try:
+            return await loop.run_in_executor(
+                None, auth_mod.get_auth().get_access_token
+            )
+        except auth_mod.BeatportAuthError as exc:
+            # BeatportCircuitOpen is a BeatportAuthError subclass.
+            logger.warning("Beatport token unavailable: %s", exc)
+            raise self._stop(BeatportAuthUnavailable(401, path)) from exc
+
+    async def _beatport_send(
+        self, path: str, params: dict | None, token: str
+    ) -> httpx.Response:
+        self._check_stopped(path)
+        await self._count_daily_call(path)
         async with self.limiter.acquire("beatport"):
+            # Re-check after the semaphore/rate wait: a sibling coroutine may
+            # have tripped the stop while this one was queued.
+            self._check_stopped(path)
+            auth_mod = _beatport_auth_module()
+            return await self._client.get(
+                f"{auth_mod.API_BASE}{path}",
+                params=params,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                    # Browser UA, as in the validated POC: httpx would otherwise
+                    # announce itself as python-httpx/x.y.
+                    "User-Agent": auth_mod.USER_AGENT,
+                },
+            )
 
-            def _sync_get():
-                # Get-or-create a curl_cffi session for THIS executor thread:
-                # curl_cffi Sessions are not thread-safe, so each thread owns its
-                # own. Track it under the lock so __aexit__ can close them all.
-                session = getattr(self._bp_local, "session", None)
-                if session is None:
-                    session = curl_requests.Session(impersonate="chrome124")
-                    with self._bp_sessions_lock:
-                        self._bp_sessions.append(session)
-                    self._bp_local.session = session
-                return session.get(url, timeout=15)
+    async def beatport_api_get(self, path: str, params: dict | None = None) -> dict:
+        """GET ``{API_BASE}{path}`` on the Beatport API v4. Returns parsed JSON.
 
-            resp = await loop.run_in_executor(self._bp_executor, _sync_get)
+        Paced by the shared ``beatport`` limiter (unchanged rate), budgeted by
+        the daily call cap, authenticated by ``beatport.auth``. A 401 means the
+        token died early (revoked, clock skew): it is invalidated and the call
+        replayed ONCE with a fresh token. Raises:
+          * ``BeatportRateLimited`` on a 429 — no retry loop, the drain stops;
+          * ``BeatportAuthUnavailable`` when no token can be had, or the replay
+            answers 401 again;
+          * ``BeatportDailyCapReached`` once the daily budget is spent;
+          * ``BeatportHTTPError`` on any other non-200 (the caller decides what
+            a 404 means, e.g. "this release does not exist").
+        Once one of the three stop errors was raised, every later call of this
+        pool raises the same type with ``short_circuit=True``, network-free.
+        """
+        self._check_stopped(path)
+        token = await self._beatport_token(path)
+        resp = await self._beatport_send(path, params, token)
 
-        class _Resp:
-            def __init__(self, r):
-                self.status_code = r.status_code
-                self.text = r.text
-                self.content = r.content
+        if resp.status_code == 401:
+            auth = _beatport_auth_module().get_auth()
+            await asyncio.get_running_loop().run_in_executor(
+                None, auth.invalidate, token
+            )
+            token = await self._beatport_token(path)
+            resp = await self._beatport_send(path, params, token)
+            if resp.status_code == 401:
+                raise self._stop(BeatportAuthUnavailable(401, path))
 
-        return _Resp(resp)
+        if resp.status_code == 429:
+            raise self._stop(BeatportRateLimited(429, path))
+        if resp.status_code != 200:
+            raise BeatportHTTPError(resp.status_code, path)
+        return resp.json()
 
     # ── Generic ──
 

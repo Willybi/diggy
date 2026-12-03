@@ -372,6 +372,144 @@ describe('AdminMonitoring', () => {
     expect(wrapper.findAllComponents(StatTile).length).toBeGreaterThan(0)
   })
 
+  // ── E3 L4 — Santé Beatport + statut « degraded » ──
+  const healthyBeatport = () => ({
+    auth: {
+      last_login_at: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
+      last_refresh_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+      last_error: null,
+      last_error_at: null,
+      consecutive_failures: 0,
+      circuit_open_until: null,
+      token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+    },
+    calls_today: 1234,
+    daily_cap: 5000,
+    last_24h: {
+      runs: 18,
+      total: 9900,
+      enriched: 4000,
+      not_found: 5800,
+      errors: 100,
+      aborted_runs: 1,
+      degraded_runs: 2,
+    },
+    match_rate_7d: 0.4123,
+  })
+  const healthSection = (w) => w.find('.bp-health')
+  // fr-FR grouping uses (narrow) no-break spaces — normalise for assertions.
+  const norm = (t) => t.replace(/\s/g, ' ')
+
+  it('renders the Santé Beatport section from beatport_health (nominal)', async () => {
+    const status = sampleStatusResponse()
+    status.beatport_health = healthyBeatport()
+    mockBoth(status, sampleSeriesResponse())
+    const wrapper = mount(AdminMonitoring)
+    await flushPromises()
+
+    const sec = healthSection(wrapper)
+    expect(sec.exists()).toBe(true)
+    const text = norm(sec.text())
+    expect(text).toContain('Santé Beatport')
+    expect(text).toContain('il y a 2 h') // last login
+    expect(text).toContain('refresh il y a 10 min')
+    expect(text).toContain('1 234 / 5 000')
+    expect(text).toContain('25 % du plafond')
+    expect(text).toContain('18') // runs 24 h
+    expect(text).toContain('1 interrompus · 2 dégradés')
+    expect(text).toContain('4 000 enrichis · 5 800 introuvables · 100 erreurs')
+    expect(text).toContain('41,2 %')
+    // No recent error tile, no circuit banner, no unknown state.
+    expect(text).not.toContain('Dernière erreur')
+    expect(sec.find('.bp-circuit').exists()).toBe(false)
+    expect(sec.find('.bp-unknown').exists()).toBe(false)
+  })
+
+  it('shows an unknown state when beatport_health is absent', async () => {
+    mockBoth(sampleStatusResponse(), sampleSeriesResponse())
+    const wrapper = mount(AdminMonitoring)
+    await flushPromises()
+
+    const sec = healthSection(wrapper)
+    expect(sec.find('.bp-unknown').exists()).toBe(true)
+    expect(sec.text()).toContain('État inconnu')
+    // The rest of the page is untouched.
+    expect(wrapper.findAllComponents(TimeSeriesChart)).toHaveLength(5)
+  })
+
+  it('degrades cleanly when auth is null and the Redis counters are missing', async () => {
+    const status = sampleStatusResponse()
+    status.beatport_health = {
+      ...healthyBeatport(),
+      auth: null,
+      calls_today: null,
+      match_rate_7d: null,
+    }
+    mockBoth(status, sampleSeriesResponse())
+    const wrapper = mount(AdminMonitoring)
+    await flushPromises()
+
+    const text = norm(healthSection(wrapper).text())
+    expect(text).toContain('Inconnue')
+    expect(text).toContain('état d’authentification illisible')
+    expect(text).toContain('compteur indisponible')
+    expect(text).toContain('aucune donnée')
+    expect(healthSection(wrapper).find('.bp-circuit').exists()).toBe(false)
+  })
+
+  it('highlights an open circuit with its reopening time and the recent error', async () => {
+    const reopen = new Date(Date.now() + 30 * 60 * 1000)
+    const status = sampleStatusResponse()
+    const bh = healthyBeatport()
+    bh.auth = {
+      ...bh.auth,
+      last_error: 'login failed: 403 Just a moment',
+      last_error_at: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+      consecutive_failures: 3,
+      circuit_open_until: reopen.toISOString(),
+    }
+    status.beatport_health = bh
+    mockBoth(status, sampleSeriesResponse())
+    const wrapper = mount(AdminMonitoring)
+    await flushPromises()
+
+    const sec = healthSection(wrapper)
+    const banner = sec.find('.bp-circuit')
+    expect(banner.exists()).toBe(true)
+    expect(banner.attributes('role')).toBe('alert')
+    const p = (n) => String(n).padStart(2, '0')
+    expect(banner.text()).toContain(`${p(reopen.getHours())}:${p(reopen.getMinutes())}`)
+    expect(sec.text()).toContain('Dernière erreur')
+    expect(sec.text()).toContain('login failed: 403 Just a moment · 3 échecs consécutifs')
+  })
+
+  it('renders a degraded last run with a warn pill and tone, and counts degraded runs', async () => {
+    const status = sampleStatusResponse()
+    status.status.last_runs[1] = {
+      task_type: 'enrich_beatport',
+      source: 'beatport',
+      status: 'degraded',
+      started_at: '2026-07-22T06:00:00Z',
+      finished_at: '2026-07-22T06:50:00Z',
+      duration_ms: 3000000,
+    }
+    const series = sampleSeriesResponse()
+    series.throughput_series[1].degraded = 1
+    mockBoth(status, series)
+    const wrapper = mount(AdminMonitoring)
+    await flushPromises()
+
+    const pill = wrapper.find('.at-table .at-pill--warn')
+    expect(pill.exists()).toBe(true)
+    expect(pill.text()).toContain('Dégradé')
+    const bpTile = wrapper
+      .findAllComponents(StatTile)
+      .find((t) => t.props('label') === 'Enrich Beatport')
+    expect(bpTile.props('tone')).toBe('warn')
+    expect(bpTile.props('sublabel')).toContain('Dégradé')
+    expect(wrapper.text()).toContain('· 1 dégradés')
+  })
+
   it('shows an error state when the status fetch fails', async () => {
     apiMock.get.mockRejectedValue(new Error('boom'))
     const wrapper = mount(AdminMonitoring)

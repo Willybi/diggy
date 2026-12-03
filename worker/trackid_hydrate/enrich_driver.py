@@ -51,6 +51,18 @@ so a Beatport 403/429/5xx (or 404 "no match") only leaves ``beatport``/``key`` n
 the rest of the record (deezer, cover, bpm, embedding) is emitted regardless. The L3
 write decides E1 ``beatport_searched_at`` marking.
 
+BEATPORT STOP (E3, API v4): the reused server code now calls the authenticated Beatport
+API v4 (token from ``BEATPORT_USERNAME``/``BEATPORT_PASSWORD``, posted by ``hydrate.py``).
+Three ``BeatportHTTPError`` subclasses are RUN-WIDE conditions, not per-row failures:
+``BeatportRateLimited`` (429), ``BeatportAuthUnavailable`` (no usable token) and
+``BeatportDailyCapReached``. On the first one, Beatport is DISABLED for the rest of the
+batch (``process_row`` no longer calls it — no hammering of the account), counted in
+``bp_stopped`` (the row that met it) / ``bp_skipped`` (rows after it), and the record is
+still emitted with a null ``beatport`` (E1: nothing marks the row as searched). The
+shared ``HttpPool`` short-circuits the same way server-side; the driver-level stop just
+makes it explicit and countable. Any other ``BeatportHTTPError`` keeps the historical
+outage handling (``bp_outage``).
+
 OUTAGE ≠ ATTEMPT (E1 invariant): the reused server fn raises ``DeezerHTTPError`` on any
 non-200, so we reclassify by status (mirror of scrape_driver.py):
 
@@ -218,7 +230,11 @@ def build_found_record(set_trackid_id, position, deezer, beatport, bpm, key, emb
 
 
 def new_counts():
-    """Fresh counters dict (single source of truth for the keys)."""
+    """Fresh counters dict (single source of truth for the keys).
+
+    ``bp_stop`` holds the reason (``rate_limited`` / ``auth_unavailable`` /
+    ``daily_cap``) of the first run-wide Beatport stop, else None.
+    """
     return {
         "found": 0,
         "not_found": 0,
@@ -227,9 +243,25 @@ def new_counts():
         "error": 0,
         "bp_found": 0,
         "bp_outage": 0,
+        "bp_stopped": 0,
+        "bp_skipped": 0,
+        "bp_stop": None,
         "bpm_ok": 0,
         "embed_ok": 0,
     }
+
+
+def beatport_stop_reason(exc):
+    """The run-wide stop reason of a Beatport error, or None for any other error.
+
+    Duck-typed on the class hierarchy (``BeatportStopError`` and its three subclasses
+    in ``workers.async_http``) so this module stays free of server imports and testable
+    on the host. Returns the subclass ``reason`` (``rate_limited`` /
+    ``auth_unavailable`` / ``daily_cap``).
+    """
+    if any(cls.__name__ == "BeatportStopError" for cls in type(exc).__mro__):
+        return getattr(exc, "reason", None) or "stopped"
+    return None
 
 
 def gate_bpm(bpm, conf, min_conf=BPM_MIN_CONF):
@@ -371,7 +403,9 @@ async def process_row(
         Skipped (both null) when there is no preview.
       * ``beatport_fn(title, artist, isrc)`` → the normalised bp_track (or None). A
         ``BeatportHTTPError`` / any error → null beatport (record still emitted, E1
-        outage-tolerant); 404 is a "no match", anything else counts an outage.
+        outage-tolerant); 404 is a "no match", anything else counts an outage. A
+        run-wide stop error (429 / auth unavailable / daily cap) sets ``bp_stop`` and
+        Beatport is never called again for the rows that follow (``bp_skipped``).
 
     Any of the three injected callables may be None (tests exercising the Deezer paths),
     in which case that enrichment is skipped.
@@ -441,16 +475,29 @@ async def process_row(
 
         # Beatport (independent of Deezer; E1 outage-tolerant — record emitted regardless).
         bp_track = None
-        if beatport_fn is not None:
+        if beatport_fn is not None and counts["bp_stop"]:
+            # A run-wide stop already hit: never call Beatport again in this batch.
+            counts["bp_skipped"] += 1
+        elif beatport_fn is not None:
             isrc = (track.get("isrc") or "").strip() or None
             try:
                 bp_track = await beatport_fn(title, artist, isrc)
                 if bp_track:
                     counts["bp_found"] += 1
             except Exception as e:  # noqa: BLE001 — beatport is secondary enrichment
-                if getattr(e, "status_code", None) != 404:
-                    counts["bp_outage"] += 1
-                print(f"  set_track {sid}: beatport {type(e).__name__}: {e}")
+                reason = beatport_stop_reason(e)
+                if reason:
+                    counts["bp_stopped"] += 1
+                    if not counts["bp_stop"]:
+                        counts["bp_stop"] = reason
+                        print(
+                            f"  BEATPORT STOP ({reason}): Beatport disabled for the "
+                            "rest of this batch (records still emitted, beatport null)."
+                        )
+                else:
+                    if getattr(e, "status_code", None) != 404:
+                        counts["bp_outage"] += 1
+                    print(f"  set_track {sid}: beatport {type(e).__name__}: {e}")
 
         return build_found_record(
             sid, pos, deezer, bp_track, bpm_obj, extract_key(bp_track), embedding
@@ -610,8 +657,14 @@ def main():
         f"not_found={counts['not_found']} id={counts['id']} "
         f"outage={counts['outage']} error={counts['error']} "
         f"bp_found={counts['bp_found']} bp_outage={counts['bp_outage']} "
+        f"bp_stopped={counts['bp_stopped']} bp_skipped={counts['bp_skipped']} "
         f"bpm={counts['bpm_ok']} emb={counts['embed_ok']}"
     )
+    if counts["bp_stop"]:
+        print(
+            f"[hydrate] WARNING: Beatport stopped ({counts['bp_stop']}) — the rows "
+            "after it carry no Beatport match (the VPS drain will retry them, E1)."
+        )
 
 
 if __name__ == "__main__":

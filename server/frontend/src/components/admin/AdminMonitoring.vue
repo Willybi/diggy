@@ -118,6 +118,66 @@
         </div>
       </section>
 
+      <!-- ── Santé Beatport (E3 L4) : clé beatport_health de la réponse statut.
+           Absente (ancien back, lecture KO) → état « inconnu », jamais de plantage. ── -->
+      <section class="admin-section bp-health">
+        <div class="section-header">
+          <h2 class="section-title">Santé Beatport</h2>
+        </div>
+        <div v-if="!beatportHealth" class="at-empty bp-unknown">
+          État inconnu : la santé du drain Beatport n'est pas disponible.
+        </div>
+        <template v-else>
+          <div v-if="circuitOpen" class="mon-alert bp-circuit" role="alert">
+            <span class="mon-alert-icon"><AdminIcon name="alert-triangle" :size="15" /></span>
+            <span>
+              <strong>Circuit ouvert.</strong>
+              Les appels Beatport sont suspendus jusqu'à {{ fmtClock(bpAuth.circuit_open_until) }}
+              après des échecs d'authentification répétés.
+            </span>
+          </div>
+          <div class="tiles">
+            <StatTile
+              label="Connexion"
+              :value="bpAuth ? fmtAge(bpAuth.last_login_at) : 'Inconnue'"
+              :sublabel="bpAuthSub"
+              :tone="bpAuthTone"
+            />
+            <StatTile
+              v-if="bpAuth?.last_error"
+              label="Dernière erreur"
+              :value="fmtAge(bpAuth.last_error_at)"
+              :sublabel="bpErrorSub"
+              :tone="bpFailures > 0 ? 'neg' : 'warn'"
+            />
+            <StatTile
+              label="Appels du jour"
+              :value="bpCallsLabel"
+              :sublabel="bpCallsSub"
+              :tone="bpCallsTone"
+            />
+            <StatTile
+              label="Runs 24 h"
+              :value="fmtInt(bp24.runs)"
+              :sublabel="bpRunsSub"
+              :tone="bp24.degraded_runs > 0 || bp24.aborted_runs > 0 ? 'warn' : 'neutral'"
+            />
+            <StatTile
+              label="Traités 24 h"
+              :value="fmtInt(bp24.total)"
+              :sublabel="bpProcessedSub"
+              :tone="bp24.errors > 0 ? 'neg' : 'neutral'"
+            />
+            <StatTile
+              label="Taux de match 7 j"
+              :value="bpMatchRate != null ? `${bpMatchRate.toLocaleString('fr-FR')} %` : '—'"
+              :sublabel="bpMatchRate != null ? 'enrichis / traités' : 'aucune donnée'"
+              tone="neutral"
+            />
+          </div>
+        </template>
+      </section>
+
       <!-- ── Couverture des données (L4) : lue du dernier snapshot (clé
            coverage, L1) — masquée tant qu'aucun snapshot post-deploy ne la
            porte. ── -->
@@ -267,7 +327,7 @@
           <StatTile
             label="Erreurs (période)"
             :value="seriesReady ? fmtInt(totalErrors) : '—'"
-            :sublabel="seriesReady ? `sur ${fmtInt(totalRuns)} runs` : 'chargement…'"
+            :sublabel="errorsSub"
             :tone="seriesReady && totalErrors > 0 ? 'neg' : 'neutral'"
           >
             <SparkLine
@@ -290,7 +350,7 @@
             :label="taskLabel(r.task_type)"
             :value="r.duration_ms != null ? fmtDuration(r.duration_ms) : '—'"
             :sublabel="`${statusFr(r.status)} · ${fmtAge(r.started_at)}`"
-            :tone="r.status === 'error' ? 'neg' : r.status === 'running' ? 'accent' : 'pos'"
+            :tone="runTone(r.status)"
           />
         </div>
       </section>
@@ -385,7 +445,12 @@ const TASK_LABELS = {
   link_set_artists: 'Artistes sets',
   recompute_artist_cohort: 'Cohorte artistes',
 }
-const STATUS_FR = { success: 'Succès', error: 'Erreur', running: 'En cours' }
+const STATUS_FR = {
+  success: 'Succès',
+  error: 'Erreur',
+  degraded: 'Dégradé',
+  running: 'En cours',
+}
 
 // L4 split fetch: the instant status (fast) renders the whole zone, the
 // heavier time-series load independently — the chart sections carry their own
@@ -640,6 +705,15 @@ const errorsByDay = computed(() => {
 })
 const totalErrors = computed(() => throughputSeries.value.reduce((s, r) => s + (r.errors || 0), 0))
 const totalRuns = computed(() => throughputSeries.value.reduce((s, r) => s + (r.runs || 0), 0))
+// E3 L3/L4 — runs « dégradés » comptés à part des erreurs par le back.
+const totalDegraded = computed(() =>
+  throughputSeries.value.reduce((s, r) => s + (Number.isFinite(r.degraded) ? r.degraded : 0), 0),
+)
+const errorsSub = computed(() => {
+  if (!seriesReady.value) return 'chargement…'
+  const base = `sur ${fmtInt(totalRuns.value)} runs`
+  return totalDegraded.value > 0 ? `${base} · ${fmtInt(totalDegraded.value)} dégradés` : base
+})
 const maxDuration = computed(() => {
   let m = 0
   for (const r of throughputSeries.value) {
@@ -652,6 +726,77 @@ const enrichLastRuns = computed(() =>
     (r) => r.task_type === 'enrich_catalog' || r.task_type === 'enrich_beatport',
   ),
 )
+
+// ── Beatport health (E3 L4) — beatport_health at the root of the status
+// response; every read is defensive (key absent, auth null, Redis counters null).
+const beatportHealth = computed(() => statusData.value?.beatport_health || null)
+const bpAuth = computed(() => beatportHealth.value?.auth || null)
+const bp24 = computed(() => beatportHealth.value?.last_24h || {})
+const bpFailures = computed(() => {
+  const n = Number(bpAuth.value?.consecutive_failures)
+  return Number.isFinite(n) ? n : 0
+})
+// The back already blanks an expired circuit; the date guard keeps a stale
+// cached value from showing a banner in the past.
+const circuitOpen = computed(() => {
+  const iso = bpAuth.value?.circuit_open_until
+  if (!iso) return false
+  const t = new Date(iso).getTime()
+  return Number.isFinite(t) && t > Date.now()
+})
+const bpAuthSub = computed(() => {
+  if (!bpAuth.value) return 'état d’authentification illisible'
+  return `refresh ${fmtAge(bpAuth.value.last_refresh_at)}`
+})
+const bpAuthTone = computed(() => {
+  if (!bpAuth.value) return 'neutral'
+  if (circuitOpen.value) return 'neg'
+  return bpFailures.value > 0 ? 'warn' : 'pos'
+})
+const bpErrorSub = computed(() => {
+  const msg = String(bpAuth.value?.last_error || '')
+  const short = msg.length > 120 ? `${msg.slice(0, 117)}…` : msg
+  const n = bpFailures.value
+  return n > 0 ? `${short} · ${n} échec${n > 1 ? 's' : ''} consécutif${n > 1 ? 's' : ''}` : short
+})
+const bpCalls = computed(() => {
+  const n = beatportHealth.value?.calls_today
+  return Number.isFinite(n) ? n : null
+})
+const bpCap = computed(() => {
+  const n = beatportHealth.value?.daily_cap
+  return Number.isFinite(n) && n > 0 ? n : null
+})
+const bpCallsLabel = computed(() => {
+  if (bpCalls.value == null) return '—'
+  return bpCap.value != null
+    ? `${fmtInt(bpCalls.value)} / ${fmtInt(bpCap.value)}`
+    : fmtInt(bpCalls.value)
+})
+const bpCallsSub = computed(() => {
+  if (bpCalls.value == null) return 'compteur indisponible'
+  if (bpCap.value == null) return 'aucun plafond'
+  return `${Math.round((bpCalls.value / bpCap.value) * 100)} % du plafond`
+})
+const bpCallsTone = computed(() => {
+  if (bpCalls.value == null || bpCap.value == null) return 'neutral'
+  const r = bpCalls.value / bpCap.value
+  if (r >= 1) return 'neg'
+  return r >= 0.9 ? 'warn' : 'neutral'
+})
+const bpRunsSub = computed(() => {
+  const a = bp24.value.aborted_runs
+  const d = bp24.value.degraded_runs
+  return `${fmtInt(Number.isFinite(a) ? a : 0)} interrompus · ${fmtInt(Number.isFinite(d) ? d : 0)} dégradés`
+})
+const bpProcessedSub = computed(() => {
+  const v = (k) => fmtInt(Number.isFinite(bp24.value[k]) ? bp24.value[k] : 0)
+  return `${v('enriched')} enrichis · ${v('not_found')} introuvables · ${v('errors')} erreurs`
+})
+const bpMatchRate = computed(() => {
+  const r = beatportHealth.value?.match_rate_7d
+  return Number.isFinite(r) ? Math.round(r * 1000) / 10 : null
+})
 
 // ── status ──
 const lockActive = computed(() =>
@@ -698,6 +843,21 @@ function fmtAge(iso) {
   const d = Math.floor(h / 24)
   return `il y a ${d} j`
 }
+// Absolute wall-clock time (circuit reopening): « 14:05 », prefixed by the
+// day when it is not today.
+function fmtClock(iso) {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (!Number.isFinite(d.getTime())) return '—'
+  const p = (n) => String(n).padStart(2, '0')
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`
+  const now = new Date()
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  return sameDay ? hm : `${p(d.getDate())}/${p(d.getMonth() + 1)} ${hm}`
+}
 function fmtDayShort(ts) {
   const d = new Date(ts)
   const p = (n) => String(n).padStart(2, '0')
@@ -710,9 +870,19 @@ function statusFr(s) {
   return STATUS_FR[s] || s
 }
 // Map a run status to the shared .at-pill variant (D7).
-const STATUS_PILL = { success: 'at-pill--ok', error: 'at-pill--err', running: 'at-pill--run' }
+const STATUS_PILL = {
+  success: 'at-pill--ok',
+  error: 'at-pill--err',
+  degraded: 'at-pill--warn',
+  running: 'at-pill--run',
+}
 function pillClass(s) {
   return STATUS_PILL[s] || 'at-pill--neutral'
+}
+// StatTile tone of a last-run tile (StatTile accepts neg/warn/accent/pos).
+const RUN_TONE = { error: 'neg', degraded: 'warn', running: 'accent' }
+function runTone(s) {
+  return RUN_TONE[s] || 'pos'
 }
 </script>
 
@@ -792,6 +962,12 @@ function pillClass(s) {
 .mon-alert code {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
+}
+
+/* Bandeau « circuit ouvert » dans la section Santé Beatport : l'espacement vient
+   du gap de la section, pas de la marge du bandeau de page. */
+.bp-circuit {
+  margin-bottom: 0;
 }
 
 /* ── Bloc de section : --surface + 1px --line + --r-md, pile titre/sous-titre/

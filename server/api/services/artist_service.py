@@ -1089,10 +1089,13 @@ async def enrich_single_beatport(
     client = BeatportClient()
     bp_track = None
 
-    # BeatportClient scrapes pages synchronously (requests + a 1.5s rate-limit
-    # sleep, ~3s/call): keep it off the event loop.
+    # BeatportClient calls the API synchronously (requests + a 1.5s rate-limit
+    # sleep, token refresh possible): keep it off the event loop.
     if entry.isrc:
-        bp_track = await run_in_threadpool(client.search_track_by_isrc, entry.isrc)
+        # title/artist only break ties when the ISRC maps to several tracks.
+        bp_track = await run_in_threadpool(
+            client.search_track_by_isrc, entry.isrc, entry.title, entry.artist
+        )
     if not bp_track and entry.title:
         bp_track = await run_in_threadpool(
             client.search_track_validated, entry.title, entry.artist

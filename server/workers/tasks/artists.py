@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from workers.artist_names import fold_base
 from workers.celery_app import celery_app
 from workers.isrc_block import is_blocked_isrc
+from workers.sentry_cron import cron_monitored
 
 logger = logging.getLogger(__name__)
 
@@ -3403,6 +3404,9 @@ def _check_new_sets(engine, followed_ids, now):
     bind=True,
     soft_time_limit=CHECK_FOLLOWED_SOFT_TIME_LIMIT,
     time_limit=CHECK_FOLLOWED_TIME_LIMIT,
+)
+@cron_monitored(
+    "workers.tasks.check_followed_artists", time_limit=CHECK_FOLLOWED_TIME_LIMIT
 )
 def check_followed_artists(self):
     """

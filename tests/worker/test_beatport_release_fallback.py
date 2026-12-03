@@ -3,14 +3,13 @@
 `_search_beatport_async` Strategy 3 (release fallback) shares ONE beatport_id
 across a release tracklist. It used to return a release's single track blindly
 (``if len(tracks) == 1``) or on a loose substring match, stamping the id onto
-the wrong recording. These tests drive the real async function with a fake HTTP
-pool serving crafted ``__NEXT_DATA__`` pages (no network) and assert the
-tightened, remix-aware matcher.
+the wrong recording. These tests drive the real async function with a fake
+pool serving Beatport API v4 JSON (E3: the HTML ``__NEXT_DATA__`` pages these
+tests used to craft died behind Cloudflare — same intentions, JSON transport,
+no network) and assert the tightened, remix-aware matcher.
 """
-import json
 import os
 import sys
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -20,12 +19,10 @@ _SERVER_PATH = os.path.join(os.path.dirname(__file__), "../../server")
 if _SERVER_PATH not in sys.path:
     sys.path.insert(0, _SERVER_PATH)
 
-# redis / curl_cffi are not installed in the test env; enrichment.py imports
-# them at module load. Save/restore so other test files are not polluted.
+# redis is not installed in the test env; enrichment.py imports it at module
+# load. Save/restore so other test files are not polluted.
 _saved_redis = sys.modules.get("redis")
 sys.modules.setdefault("redis", MagicMock())
-_saved_curl = sys.modules.get("curl_cffi")
-sys.modules.setdefault("curl_cffi", MagicMock())
 
 from workers.async_http import BeatportHTTPError  # noqa: E402
 from workers.enrichment import _search_beatport_async  # noqa: E402
@@ -35,168 +32,107 @@ if _saved_redis is None:
 else:
     sys.modules["redis"] = _saved_redis
 del _saved_redis
-if _saved_curl is None:
-    sys.modules.pop("curl_cffi", None)
-else:
-    sys.modules["curl_cffi"] = _saved_curl
-del _saved_curl
 
 
-def _next_data_html(state_data: dict) -> str:
-    """Wrap a query ``state.data`` payload into a Beatport __NEXT_DATA__ page."""
-    payload = {
-        "props": {
-            "pageProps": {
-                "dehydratedState": {"queries": [{"state": {"data": state_data}}]}
-            }
-        }
-    }
-    return (
-        '<html><body><script id="__NEXT_DATA__" type="application/json">'
-        + json.dumps(payload)
-        + "</script></body></html>"
-    )
+def _release(release_id=1, name="Some EP", artist="Malugi"):
+    return {"id": release_id, "name": name, "artists": [{"id": 5, "name": artist}]}
 
 
-def _releases_page(artist="Malugi"):
-    return _next_data_html(
-        {
-            "releases": {
-                "data": [
-                    {
-                        "release_id": 1,
-                        "release_name": "Some EP",
-                        "artists": [{"artist_id": 5, "artist_name": artist}],
-                    }
-                ]
-            }
-        }
-    )
+def _track(track_id, name, mix_name=None):
+    return {"id": track_id, "name": name, "mix_name": mix_name, "artists": []}
 
 
-def _release_tracks_page(tracks: list[dict]):
-    return _next_data_html({"results": tracks})
+class _FakeApiPool:
+    """Serve API v4 JSON by endpoint; records every (path, params) requested.
 
+    The track search (Strategy 2) always misses, which forces the release
+    fallback. ``release_status`` != 200 makes the release tracklist endpoint
+    fail with that status, like ``HttpPool.beatport_api_get`` does.
+    """
 
-class _FakePool:
-    """Serve crafted pages by request path; records the paths requested."""
+    def __init__(self, releases, tracks, release_status=200):
+        self._releases = releases
+        self._tracks = tracks
+        self._release_status = release_status
+        self.calls: list[tuple[str, dict]] = []
 
-    def __init__(self, releases_html: str, tracks_html: str):
-        self._releases_html = releases_html
-        self._tracks_html = tracks_html
-        self.paths: list[str] = []
+    async def beatport_api_get(self, path, params=None):
+        params = params or {}
+        self.calls.append((path, params))
+        if path == "/catalog/search/" and params.get("type") == "tracks":
+            return {"tracks": []}
+        if path == "/catalog/search/" and params.get("type") == "releases":
+            return {"releases": self._releases}
+        if path.startswith("/catalog/releases/"):
+            if self._release_status != 200:
+                raise BeatportHTTPError(self._release_status, path)
+            return {"results": self._tracks}
+        raise BeatportHTTPError(404, path)
 
-    async def beatport_get(self, path: str):
-        self.paths.append(path)
-        if "type=tracks" in path:
-            # Strategy 2 (track search) misses → forces the release fallback.
-            return SimpleNamespace(status_code=200, text=_next_data_html({"tracks": {"data": []}}))
-        if "type=releases" in path:
-            return SimpleNamespace(status_code=200, text=self._releases_html)
-        if path.startswith("/release/"):
-            return SimpleNamespace(status_code=200, text=self._tracks_html)
-        return SimpleNamespace(status_code=404, text="")
+    def release_fetches(self):
+        return [p for p, _ in self.calls if p.startswith("/catalog/releases/")]
 
 
 async def test_rejects_single_non_matching_release_track():
-    pool = _FakePool(
-        _releases_page(),
-        _release_tracks_page(
-            [{"id": 99, "name": "Different Song", "mix_name": "Original Mix", "artists": []}]
-        ),
+    pool = _FakeApiPool(
+        [_release()], [_track(99, "Different Song", "Original Mix")]
     )
     result = await _search_beatport_async(pool, "Honestly", "Malugi", None)
     assert result is None
 
 
 async def test_rejects_multi_track_release_when_none_match():
-    pool = _FakePool(
-        _releases_page(),
-        _release_tracks_page(
-            [
-                {"id": 1, "name": "Song A", "mix_name": None, "artists": []},
-                {"id": 2, "name": "Song B", "mix_name": None, "artists": []},
-            ]
-        ),
+    pool = _FakeApiPool(
+        [_release()], [_track(1, "Song A"), _track(2, "Song B")]
     )
     result = await _search_beatport_async(pool, "Honestly", "Malugi", None)
     assert result is None
 
 
 async def test_accepts_matching_release_track():
-    pool = _FakePool(
-        _releases_page(),
-        _release_tracks_page(
-            [
-                {"id": 1, "name": "Baby", "mix_name": None, "artists": []},
-                {"id": 2, "name": "Honestly", "mix_name": "Original Mix", "artists": []},
-            ]
-        ),
+    pool = _FakeApiPool(
+        [_release()], [_track(1, "Baby"), _track(2, "Honestly", "Original Mix")]
     )
     result = await _search_beatport_async(pool, "Honestly", "Malugi", None)
     assert result is not None
     assert result["id"] == 2
+    # The tracklist is read by release id on the API (no slug any more).
+    assert pool.release_fetches() == ["/catalog/releases/1/tracks/"]
 
 
-class _FakePoolReleasePage:
-    """Serves the release search page, then a crafted status on /release/ fetch."""
-
-    def __init__(self, releases_html: str, release_status: int):
-        self._releases_html = releases_html
-        self._release_status = release_status
-        self.paths: list[str] = []
-
-    async def beatport_get(self, path: str):
-        self.paths.append(path)
-        if "type=tracks" in path:
-            return SimpleNamespace(
-                status_code=200, text=_next_data_html({"tracks": {"data": []}})
-            )
-        if "type=releases" in path:
-            return SimpleNamespace(status_code=200, text=self._releases_html)
-        if path.startswith("/release/"):
-            return SimpleNamespace(status_code=self._release_status, text="")
-        return SimpleNamespace(status_code=404, text="")
-
-
-async def test_release_page_404_resolves_to_not_found_not_error():
-    # A 404 on the release detail is a DEFINITIVE negative: the search must
-    # return None (→ the batch marks the row searched) WITHOUT raising
-    # BeatportHTTPError (which would leave it never_tried and loop every drain).
-    pool = _FakePoolReleasePage(_releases_page(), release_status=404)
+async def test_skips_release_with_mismatched_artist():
+    pool = _FakeApiPool(
+        [_release(artist="Other")], [_track(2, "Honestly", "Original Mix")]
+    )
     result = await _search_beatport_async(pool, "Honestly", "Malugi", None)
     assert result is None
-    assert any(p.startswith("/release/") for p in pool.paths)  # fetch WAS attempted
+    assert pool.release_fetches() == []
 
 
-async def test_release_page_outage_still_raises():
-    # A 403/429/5xx is a real outage → must still raise so the row stays
-    # never_tried and is retried (an outage must not burn an E1 attempt).
-    pool = _FakePoolReleasePage(_releases_page(), release_status=403)
+async def test_release_404_resolves_to_not_found_not_error():
+    # A 404 on the release tracklist is a DEFINITIVE negative: the search must
+    # return None (→ the batch marks the row searched) WITHOUT raising
+    # BeatportHTTPError (which would leave it never_tried and loop every drain).
+    pool = _FakeApiPool([_release()], [], release_status=404)
+    result = await _search_beatport_async(pool, "Honestly", "Malugi", None)
+    assert result is None
+    assert pool.release_fetches()  # the fetch WAS attempted
+
+
+async def test_release_outage_still_raises():
+    # A 5xx (or any non-404 failure) is a real outage → must still raise so the
+    # row stays never_tried and is retried (an outage must not burn an E1
+    # attempt). Was a 403 Cloudflare page in the scrape era.
+    pool = _FakeApiPool([_release()], [], release_status=503)
     with pytest.raises(BeatportHTTPError):
         await _search_beatport_async(pool, "Honestly", "Malugi", None)
 
 
-def _releases_page_blank_name(artist="Malugi"):
-    return _next_data_html(
-        {
-            "releases": {
-                "data": [
-                    {
-                        "release_id": 7,
-                        "release_name": "",
-                        "artists": [{"artist_id": 5, "artist_name": artist}],
-                    }
-                ]
-            }
-        }
-    )
-
-
-async def test_blank_release_name_skips_doomed_fetch():
-    # An empty release name would build "/release//{id}" (certain 404) — the
-    # guard must skip the fetch entirely (no network call, result None).
-    pool = _FakePoolReleasePage(_releases_page_blank_name(), release_status=404)
+async def test_missing_release_id_skips_doomed_fetch():
+    # Scrape-era twin: a blank release name built a guaranteed-404 URL. On the
+    # API the id alone addresses the tracklist — a release without an id must
+    # skip the fetch entirely (no network call, result None).
+    pool = _FakeApiPool([_release(release_id=None)], [_track(2, "Honestly")])
     result = await _search_beatport_async(pool, "Honestly", "Malugi", None)
     assert result is None
-    assert not any(p.startswith("/release/") for p in pool.paths)
+    assert pool.release_fetches() == []

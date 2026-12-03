@@ -26,6 +26,7 @@ import sys
 import time
 
 from workers.celery_app import celery_app
+from workers.sentry_cron import cron_monitored
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,9 @@ YOUTUBE_BACKFILL_BATCH = 50
     # inline commits + the internal deadline guard are what bound the run.
     soft_time_limit=YOUTUBE_CRAWL_SOFT_TIME_LIMIT,
     time_limit=YOUTUBE_CRAWL_TIME_LIMIT,
+)
+@cron_monitored(
+    "workers.tasks.crawl_youtube_channels", time_limit=YOUTUBE_CRAWL_TIME_LIMIT
 )
 def crawl_youtube_channels(self):
     """Nightly: poll every watched YouTube channel for new DJ sets (C14.b).

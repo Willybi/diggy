@@ -11,9 +11,14 @@ import json
 
 import pytest
 
+from worker.beatport_backfill import scrape_driver
 from worker.beatport_backfill.backfill_beatport import (
     PRIORITY_BASELINE,
+    STOP_EXIT_CODE,
+    _docker_scrape,
     apply_or_plan,
+    beatport_credentials_missing,
+    beatport_env_flags,
     build_import_command,
     build_pull_query,
     filter_new,
@@ -184,3 +189,111 @@ def test_apply_or_plan_empty_ndjson_short_circuits(tmp_path):
     assert calls == []  # OPS never invoked on an empty NDJSON
     assert counts["total"] == 0
     assert load_checkpoint(str(path)) == set()
+
+
+# ── E3: run-wide Beatport stop (API v4) ──
+
+
+class BeatportHTTPError(Exception):
+    """Stand-in for workers.async_http.BeatportHTTPError (no server import)."""
+
+    def __init__(self, status_code, path="/x"):
+        self.status_code = status_code
+        self.path = path
+        super().__init__(f"fake beatport {status_code}")
+
+
+class BeatportStopError(BeatportHTTPError):
+    reason = "stopped"
+
+
+class BeatportRateLimited(BeatportStopError):
+    reason = "rate_limited"
+
+
+class BeatportAuthUnavailable(BeatportStopError):
+    reason = "auth_unavailable"
+
+
+class BeatportDailyCapReached(BeatportStopError):
+    reason = "daily_cap"
+
+
+def test_scrape_driver_stop_reason_classifies_the_three_stop_errors():
+    assert scrape_driver.beatport_stop_reason(BeatportRateLimited(429)) == "rate_limited"
+    assert (
+        scrape_driver.beatport_stop_reason(BeatportAuthUnavailable(401))
+        == "auth_unavailable"
+    )
+    assert scrape_driver.beatport_stop_reason(BeatportDailyCapReached(0)) == "daily_cap"
+    assert scrape_driver.beatport_stop_reason(BeatportHTTPError(403)) is None
+    assert scrape_driver.beatport_stop_reason(ValueError("x")) is None
+    # Every stop reason has an operator hint.
+    for reason in ("rate_limited", "auth_unavailable", "daily_cap"):
+        assert reason in scrape_driver.STOP_HINTS
+
+
+def test_scrape_driver_other_errors_keep_historical_classification():
+    assert scrape_driver.classify_beatport_error(404) == "not_found"
+    assert scrape_driver.classify_beatport_error(403) == "outage"
+    assert scrape_driver.classify_beatport_error(503) == "outage"
+
+
+def test_stop_exit_code_mirrors_the_driver():
+    assert STOP_EXIT_CODE == scrape_driver.STOP_EXIT_CODE
+
+
+def test_beatport_env_flags_forward_names_never_values():
+    flags = beatport_env_flags()
+    assert flags == [
+        "-e", "BEATPORT_USERNAME",
+        "-e", "BEATPORT_PASSWORD",
+        "-e", "BEATPORT_DAILY_REQUEST_CAP",
+    ]
+    assert not any("=" in f for f in flags)
+
+
+def test_beatport_credentials_missing():
+    assert beatport_credentials_missing({}) == ["BEATPORT_USERNAME", "BEATPORT_PASSWORD"]
+    assert beatport_credentials_missing(
+        {"BEATPORT_USERNAME": "u", "BEATPORT_PASSWORD": "p"}
+    ) == []
+
+
+class _Proc:
+    def __init__(self, returncode):
+        self.returncode = returncode
+
+
+def _scrape_with_exit(tmp_path, returncode):
+    seen = {}
+
+    def runner(cmd, check):
+        seen["cmd"] = cmd
+        seen["check"] = check
+        return _Proc(returncode)
+
+    result = _docker_scrape(str(tmp_path), 1.0, 6, None, runner=runner)
+    return result, seen
+
+
+def test_docker_scrape_forwards_credentials_by_name(tmp_path):
+    stopped, seen = _scrape_with_exit(tmp_path, 0)
+    assert stopped is False
+    cmd = seen["cmd"]
+    for name in ("BEATPORT_USERNAME", "BEATPORT_PASSWORD", "BEATPORT_DAILY_REQUEST_CAP"):
+        i = cmd.index(name)
+        assert cmd[i - 1] == "-e"
+    assert not any(a.startswith("BEATPORT_PASSWORD=") for a in cmd)
+
+
+def test_docker_scrape_stop_exit_code_is_reported_not_raised(tmp_path):
+    stopped, _ = _scrape_with_exit(tmp_path, STOP_EXIT_CODE)
+    assert stopped is True
+
+
+def test_docker_scrape_other_failure_raises(tmp_path):
+    import subprocess
+
+    with pytest.raises(subprocess.CalledProcessError):
+        _scrape_with_exit(tmp_path, 1)

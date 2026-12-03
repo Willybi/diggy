@@ -149,6 +149,11 @@
   background: var(--neg-soft);
   color: var(--neg-ink);
 }
+/* E3 L4 — run « dégradé » : terminé sans exception mais massivement en échec. */
+.at-pill--warn {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
 .at-pill--run {
   background: var(--surface-3);
   color: var(--ink-2);

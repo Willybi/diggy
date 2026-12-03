@@ -11,10 +11,31 @@ the models are picked up by the conftest create_all).
 """
 from datetime import datetime, timedelta, timezone
 
+import pytest
 import pytest_asyncio
 from dependencies import get_redis
 from main import app
 from models import CrawlLog, MetricSnapshot
+from services import monitoring_service
+
+_AUTH_STATUS = {
+    "last_login_at": None,
+    "last_refresh_at": "2026-12-03T10:40:00+00:00",
+    "last_error": None,
+    "last_error_at": None,
+    "consecutive_failures": 0,
+    "circuit_open_until": None,
+    "token_expires_at": "2026-12-03T11:40:00+00:00",
+}
+
+
+@pytest.fixture(autouse=True)
+def _stub_beatport_auth(monkeypatch):
+    """beatport.auth status() talks to Redis synchronously — stubbed so the
+    monitoring tests never reach for a real Redis (E3 L3)."""
+    monkeypatch.setattr(
+        monitoring_service, "_read_beatport_auth_status", lambda: dict(_AUTH_STATUS)
+    )
 
 
 def _now():
@@ -116,8 +137,9 @@ class TestMonitoringStatus:
         r = await admin_client.get("/api/admin/monitoring")
         assert r.status_code == 200
         data = r.json()
-        # The series moved to /monitoring/series (L3 split).
-        assert set(data) == {"status", "integrity"}
+        # The series moved to /monitoring/series (L3 split); E3 L3 added the
+        # additive beatport_health block.
+        assert set(data) == {"status", "integrity", "beatport_health"}
         assert "last_runs" in data["status"]
         assert "latest_snapshot" in data["status"]
         assert "snapshot_stale" in data["status"]
@@ -247,6 +269,17 @@ class TestMonitoringSeries:
         assert row["duration_ms_max"] == 5000
         assert row["duration_ms_avg"] == 4000
 
+    async def test_degraded_run_counted_apart_from_errors(self, admin_client, db):
+        # E3 L3 — "degraded" is its own counter, never folded into errors.
+        await _seed_crawl_log(db, status="degraded", error_message="aborted: x")
+        await _seed_crawl_log(db, status="error", stats=None, error_message="boom")
+
+        r = await admin_client.get("/api/admin/monitoring/series")
+        row = r.json()["throughput_series"][0]
+        assert row["runs"] == 2
+        assert row["errors"] == 1
+        assert row["degraded"] == 1
+
     async def test_error_run_counted(self, admin_client, db):
         await _seed_crawl_log(db, status="error", stats=None, error_message="boom")
 
@@ -307,3 +340,68 @@ class TestMonitoringSeriesCache:
         r = await admin_client.get("/api/admin/monitoring/series")
         assert r.status_code == 200
         assert r.json()["throughput_series"][0]["enriched"] == 8
+
+
+
+class TestBeatportHealth:
+    """GET /admin/monitoring → beatport_health (E3 L3)."""
+
+    async def test_shape_and_last_24h_counts(self, admin_client, db, fake_redis):
+        now = _now()
+        day = now.strftime("%Y%m%d")
+        fake_redis._store[f"beatport:api_calls:{day}"] = "1234"
+        await _seed_crawl_log(
+            db, task_type="enrich_beatport", source="beatport",
+            started_at=now - timedelta(hours=1),
+            stats={"total": 550, "enriched": 100, "not_found": 50, "errors": 10,
+                   "aborted_reason": None},
+        )
+        await _seed_crawl_log(
+            db, task_type="enrich_beatport", source="beatport", status="degraded",
+            started_at=now - timedelta(hours=2),
+            stats={"total": 550, "enriched": 0, "not_found": 0, "errors": 5,
+                   "aborted_reason": "rate_limited"},
+        )
+        # Older than 24 h: in the 7-day match rate only.
+        await _seed_crawl_log(
+            db, task_type="enrich_beatport", source="beatport",
+            started_at=now - timedelta(days=3),
+            stats={"total": 100, "enriched": 90},
+        )
+        # Another task never counts.
+        await _seed_crawl_log(db, started_at=now)
+
+        r = await admin_client.get("/api/admin/monitoring")
+        assert r.status_code == 200
+        bh = r.json()["beatport_health"]
+        assert bh["auth"] == _AUTH_STATUS
+        assert bh["calls_today"] == 1234
+        assert bh["daily_cap"] == 15000
+        assert bh["last_24h"] == {
+            "runs": 2, "total": 1100, "enriched": 100, "not_found": 50,
+            "errors": 15, "aborted_runs": 1, "degraded_runs": 1,
+        }
+        assert bh["match_rate_7d"] == round(190 / 1200, 4)
+
+    async def test_empty(self, admin_client, monkeypatch):
+        monkeypatch.setenv("BEATPORT_DAILY_REQUEST_CAP", "500")
+        r = await admin_client.get("/api/admin/monitoring")
+        bh = r.json()["beatport_health"]
+        assert bh["calls_today"] == 0
+        assert bh["daily_cap"] == 500
+        assert bh["last_24h"]["runs"] == 0
+        assert bh["match_rate_7d"] is None
+
+    async def test_auth_none_when_status_raises(self, admin_client, monkeypatch):
+        def _boom():
+            raise RuntimeError("redis down")
+
+        monkeypatch.setattr(monitoring_service, "_read_beatport_auth_status", _boom)
+        r = await admin_client.get("/api/admin/monitoring")
+        assert r.status_code == 200
+        assert r.json()["beatport_health"]["auth"] is None
+
+    async def test_redis_down_fails_open(self, admin_client, broken_redis):
+        r = await admin_client.get("/api/admin/monitoring")
+        assert r.status_code == 200
+        assert r.json()["beatport_health"]["calls_today"] is None

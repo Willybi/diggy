@@ -1,11 +1,16 @@
-"""Sync Beatport client — scrapes search pages for track metadata.
+"""Sync Beatport client — Beatport API v4 (catalog endpoints).
 
-Beatport's API v4 requires auth that isn't available to server-side scrapers.
-Instead, we scrape the Next.js SSR pages which embed full track data in
-__NEXT_DATA__ → dehydratedState.
+Until 2026-11-07 this module scraped the Next.js pages of www.beatport.com
+(``__NEXT_DATA__``). Cloudflare now puts a JavaScript challenge in front of the
+whole site (every request gets a 403 "Just a moment"), so the client reads the
+official JSON API ``https://api.beatport.com/v4`` instead, authenticated by the
+OAuth bearer token that ``beatport.auth`` owns (E3, lot L1).
+
+The module also holds the PURE helpers shared with the async twin
+``workers.enrichment._search_beatport_async`` (normalisation + the X3/X4 match
+validation), so both paths pick a track with exactly the same rules.
 """
 
-import json
 import logging
 import re
 import time
@@ -13,16 +18,24 @@ import unicodedata
 
 import requests
 
+from beatport.auth import USER_AGENT, get_auth
+
 logger = logging.getLogger(__name__)
 
-BASE_URL = "https://www.beatport.com"
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
-RATE_LIMIT = 1.5  # seconds between page scrapes (conservative)
+RATE_LIMIT = 1.5  # seconds between API calls (conservative, single-shot admin use)
+HTTP_TIMEOUT = 20
 
-# Beatport key_name → Camelot notation
+# API v4 catalog endpoints (shared with the async twin).
+TRACKS_PATH = "/catalog/tracks/"  # ?isrc=…  → {"results": [track…]}
+SEARCH_PATH = "/catalog/search/"  # ?q=…&type=tracks|releases → {"tracks"|"releases": […]}
+RELEASE_TRACKS_PATH = "/catalog/releases/{release_id}/tracks/"  # → {"results": […]}
+ISRC_PAGE_SIZE = 20  # one ISRC can span several releases (Extended / Radio Edit…)
+SEARCH_PAGE_SIZE = 10
+RELEASE_TRACKS_PAGE_SIZE = 100
+
+# Beatport key name → Camelot notation. The API normally ships the Camelot pair
+# (``key.camelot_number`` + ``key.camelot_letter``); this table is the fallback
+# when only ``key.name`` is present.
 _KEY_TO_CAMELOT = {
     "Ab Minor": "1A",
     "G# Minor": "1A",
@@ -67,61 +80,35 @@ _KEY_TO_CAMELOT = {
 
 
 def _key_to_camelot(key_name: str | None) -> str | None:
-    """Convert Beatport key_name (e.g. 'Ab Minor') to Camelot (e.g. '1A')."""
+    """Convert a Beatport key name (e.g. 'Ab Minor') to Camelot (e.g. '1A')."""
     if not key_name:
         return None
     return _KEY_TO_CAMELOT.get(key_name)
 
 
-def _normalize_track(raw: dict) -> dict:
-    """Normalize a scrape-format track to a consistent dict for enrich.py."""
-    label_obj = raw.get("label") or {}
-    genre_list = raw.get("genre") or []
+def _normalize_api_track(raw: dict) -> dict:
+    """Normalize an API v4 track to the dict ``enrich_from_beatport`` consumes.
+
+    Same output shape as the scrape era (``id, name, mix_name, artists, bpm,
+    key`` as a Camelot string, ``isrc, label, genre, release{name, label,
+    image.dynamic_uri}, publish_date, length_ms``), so the enrichment write path
+    and every cached/bundled payload stay unchanged.
+    """
     release = raw.get("release") or {}
-    publish = raw.get("publish_date") or ""
-
-    return {
-        "id": raw.get("track_id"),
-        "name": raw.get("track_name"),
-        "mix_name": raw.get("mix_name"),
-        "artists": [
-            {"id": a.get("artist_id"), "name": a.get("artist_name")}
-            for a in (raw.get("artists") or [])
-        ],
-        "bpm": raw.get("bpm"),
-        "key": _key_to_camelot(raw.get("key_name")),
-        "isrc": raw.get("isrc"),
-        "label": {"name": label_obj.get("label_name")}
-        if label_obj.get("label_name")
-        else None,
-        "genre": {"name": genre_list[0]["genre_name"]} if genre_list else None,
-        "release": {
-            "name": release.get("release_name"),
-            "label": {"name": label_obj.get("label_name")}
-            if label_obj.get("label_name")
-            else None,
-            "image": {
-                "dynamic_uri": release.get("release_image_dynamic_uri"),
-            },
-        },
-        "publish_date": publish[:10] if publish else None,
-        "length_ms": raw.get("length"),
-    }
-
-
-def _normalize_release_page_track(raw: dict) -> dict:
-    """Normalize a track from a release page (different field names than search)."""
-    release = raw.get("release") or {}
-    release_label = release.get("label") or {}
+    # The label lives under release.label; tolerate a top-level one too.
+    label_obj = release.get("label") or raw.get("label") or {}
+    label_name = label_obj.get("name") if isinstance(label_obj, dict) else None
     genre_obj = raw.get("genre") or {}
     key_obj = raw.get("key") or {}
 
-    # Build Camelot key from structured key object
     camelot = None
     if key_obj.get("camelot_number") and key_obj.get("camelot_letter"):
         camelot = f"{key_obj['camelot_number']}{key_obj['camelot_letter']}"
+    else:
+        camelot = _key_to_camelot(key_obj.get("name"))
 
     release_image = release.get("image") or {}
+    publish = raw.get("publish_date") or raw.get("new_release_date") or ""
 
     return {
         "id": raw.get("id"),
@@ -134,21 +121,29 @@ def _normalize_release_page_track(raw: dict) -> dict:
         "bpm": raw.get("bpm"),
         "key": camelot,
         "isrc": raw.get("isrc"),
-        "label": {"name": release_label.get("name")}
-        if release_label.get("name")
-        else None,
+        "label": {"name": label_name} if label_name else None,
         "genre": {"name": genre_obj.get("name")} if genre_obj.get("name") else None,
         "release": {
             "name": release.get("name"),
-            "label": {"name": release_label.get("name")}
-            if release_label.get("name")
-            else None,
+            "label": {"name": label_name} if label_name else None,
             "image": {
                 "dynamic_uri": release_image.get("dynamic_uri"),
             },
         },
-        "publish_date": (raw.get("publish_date") or "")[:10] or None,
+        "publish_date": str(publish)[:10] or None,
         "length_ms": raw.get("length_ms"),
+    }
+
+
+def _normalize_api_release(raw: dict) -> dict:
+    """Normalize an API v4 release (search result) to ``{id, name, artists}``."""
+    return {
+        "id": raw.get("id"),
+        "name": raw.get("name"),
+        "artists": [
+            {"id": a.get("id"), "name": a.get("name")}
+            for a in (raw.get("artists") or [])
+        ],
     }
 
 
@@ -226,113 +221,145 @@ def _pick_best_track(
     return None
 
 
-class BeatportClient:
-    def __init__(self):
-        self._last_request_time = 0.0
+def _fold_isrc(isrc: str | None) -> str:
+    return (isrc or "").strip().upper()
 
-    def _scrape_page(self, path: str) -> dict:
-        """Fetch a Beatport page and extract __NEXT_DATA__ JSON."""
+
+def _pick_isrc_track(
+    results: list[dict],
+    isrc: str,
+    catalog_title: str | None = None,
+    catalog_artist: str | None = None,
+) -> dict | None:
+    """Pick the track of an ISRC lookup (Strategy 1).
+
+    The API's ``?isrc=`` filter can return several tracks: the same recording
+    published on several releases (single + compilation), or sibling versions
+    (Extended / Radio Edit) the label registered under one ISRC. Only results
+    whose ISRC EQUALS the requested one are candidates — never a different ISRC,
+    whatever the title says (an ISRC is the one per-recording identity we can
+    trust; X1). Among several candidates: first the remix-aware exact title
+    (``_release_title_matches``), then the artist+title validated pick, else the
+    first candidate (same ISRC = same recording for the registrant).
+    """
+    want = _fold_isrc(isrc)
+    if not want:
+        return None
+    candidates = [t for t in results if _fold_isrc(t.get("isrc")) == want]
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    for t in candidates:
+        if _release_title_matches(t, catalog_title):
+            return t
+    best = _pick_best_track(candidates, catalog_artist, catalog_title)
+    if best:
+        return best
+    return candidates[0]
+
+
+class BeatportClient:
+    """Sync API v4 client (admin single-track enrich).
+
+    Paced at one call per ``RATE_LIMIT`` seconds per instance. Non-200 responses
+    raise ``requests.HTTPError`` (``raise_for_status``), except a 404 on a
+    release tracklist which means "no such release" → empty list. A missing or
+    refused token raises ``beatport.auth.BeatportAuthError``.
+    """
+
+    def __init__(self, auth=None, session: requests.Session | None = None):
+        self._last_request_time = 0.0
+        self._auth = auth
+        self._session = session or requests.Session()
+
+    def _get_auth(self):
+        return self._auth or get_auth()
+
+    def _send(self, path: str, params: dict | None, token: str) -> requests.Response:
+        from beatport.auth import API_BASE
+
         elapsed = time.monotonic() - self._last_request_time
         if elapsed < RATE_LIMIT:
             time.sleep(RATE_LIMIT - elapsed)
+        try:
+            return self._session.get(
+                f"{API_BASE}{path}",
+                params=params,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                    "User-Agent": USER_AGENT,
+                },
+                timeout=HTTP_TIMEOUT,
+            )
+        finally:
+            self._last_request_time = time.monotonic()
 
-        url = f"{BASE_URL}{path}"
-        resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=20)
-        self._last_request_time = time.monotonic()
+    def _api_get(self, path: str, params: dict | None = None) -> requests.Response:
+        """GET an API path; on a 401 invalidate the token and replay ONCE."""
+        auth = self._get_auth()
+        token = auth.get_access_token()
+        resp = self._send(path, params, token)
+        if resp.status_code == 401:
+            auth.invalidate(token)
+            resp = self._send(path, params, auth.get_access_token())
+        return resp
+
+    def _api_json(self, path: str, params: dict | None = None) -> dict:
+        resp = self._api_get(path, params)
         resp.raise_for_status()
-
-        match = re.search(
-            r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
-            resp.text,
-            re.DOTALL,
-        )
-        if not match:
-            raise RuntimeError(f"Beatport: __NEXT_DATA__ not found on {path}")
-        return json.loads(match.group(1))
-
-    def _extract_queries(self, data: dict) -> list[dict]:
-        """Extract dehydratedState queries from __NEXT_DATA__."""
-        return (
-            data.get("props", {})
-            .get("pageProps", {})
-            .get("dehydratedState", {})
-            .get("queries", [])
-        )
+        return resp.json()
 
     # ── Public methods ──
 
     def search_track(self, title: str, artist: str | None = None) -> list[dict]:
         """Search Beatport for tracks by title+artist. Returns normalized dicts."""
         q = f"{artist} {title}" if artist else title
-        data = self._scrape_page(f"/search?q={requests.utils.quote(q)}&type=tracks")
+        data = self._api_json(
+            SEARCH_PATH, {"q": q, "type": "tracks", "per_page": SEARCH_PAGE_SIZE}
+        )
+        return [_normalize_api_track(t) for t in (data.get("tracks") or [])]
 
-        for query in self._extract_queries(data):
-            state = query.get("state", {}).get("data", {})
-            if isinstance(state, dict) and "tracks" in state:
-                tracks_data = state["tracks"]
-                raw_list = (
-                    tracks_data.get("data", []) if isinstance(tracks_data, dict) else []
-                )
-                return [_normalize_track(t) for t in raw_list[:10]]
-        return []
+    def search_track_by_isrc(
+        self, isrc: str, title: str | None = None, artist: str | None = None
+    ) -> dict | None:
+        """Look a track up by ISRC. Returns the chosen match or None.
 
-    def search_track_by_isrc(self, isrc: str) -> dict | None:
-        """Search Beatport using ISRC as query. Returns first match or None."""
-        results = self.search_track(isrc)
-        for t in results:
-            if t.get("isrc") == isrc:
-                return t
-        return None
+        ``title``/``artist`` (optional) only break ties when the ISRC maps to
+        several Beatport tracks — see ``_pick_isrc_track``.
+        """
+        data = self._api_json(TRACKS_PATH, {"isrc": isrc, "per_page": ISRC_PAGE_SIZE})
+        results = [_normalize_api_track(t) for t in (data.get("results") or [])]
+        return _pick_isrc_track(results, isrc, title, artist)
 
     def search_releases(self, title: str, artist: str | None = None) -> list[dict]:
         """Search Beatport releases. Returns normalized release dicts."""
         q = f"{artist} {title}" if artist else title
-        data = self._scrape_page(f"/search?q={requests.utils.quote(q)}&type=releases")
-
-        for query in self._extract_queries(data):
-            state = query.get("state", {}).get("data", {})
-            if isinstance(state, dict) and "releases" in state:
-                releases_data = state["releases"]
-                raw_list = (
-                    releases_data.get("data", [])
-                    if isinstance(releases_data, dict)
-                    else []
-                )
-                return [
-                    {
-                        "id": r.get("release_id"),
-                        "name": r.get("release_name"),
-                        "slug": re.sub(
-                            r"[^a-z0-9]+", "-", (r.get("release_name") or "").lower()
-                        ).strip("-"),
-                        "artists": [
-                            {"id": a.get("artist_id"), "name": a.get("artist_name")}
-                            for a in (r.get("artists") or [])
-                        ],
-                        "tracks": [
-                            {"id": t.get("track_id"), "name": t.get("track_name")}
-                            for t in (r.get("tracks") or [])
-                        ],
-                    }
-                    for r in raw_list[:10]
-                ]
-        return []
+        data = self._api_json(
+            SEARCH_PATH, {"q": q, "type": "releases", "per_page": SEARCH_PAGE_SIZE}
+        )
+        return [_normalize_api_release(r) for r in (data.get("releases") or [])]
 
     def get_release_tracks(self, release_name: str, release_id: int) -> list[dict]:
-        """Scrape a release page to get full track details."""
-        slug = re.sub(r"[^a-z0-9]+", "-", release_name.lower()).strip("-")
-        data = self._scrape_page(f"/release/{slug}/{release_id}")
-
-        for query in self._extract_queries(data):
-            state = query.get("state", {}).get("data", {})
-            if isinstance(state, dict) and "results" in state:
-                return [_normalize_release_page_track(t) for t in state["results"]]
-        return []
+        """Full tracklist of a release. ``release_name`` is kept for signature
+        compatibility (the scrape URL needed a slug; the API only needs the id).
+        A 404 = the release does not exist → empty list."""
+        if not release_id:
+            return []
+        resp = self._api_get(
+            RELEASE_TRACKS_PATH.format(release_id=release_id),
+            {"per_page": RELEASE_TRACKS_PAGE_SIZE},
+        )
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        return [_normalize_api_track(t) for t in (resp.json().get("results") or [])]
 
     def search_release_fallback(
         self, title: str, artist: str | None = None
     ) -> dict | None:
-        """Search releases, filter by artist, scrape release page for full track data.
+        """Search releases, filter by artist, read the release tracklist.
 
         Only returns a track whose title matches (remix-aware) the requested one;
         a release track that does not match is never returned — not even when the

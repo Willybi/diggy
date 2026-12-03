@@ -23,6 +23,7 @@ import sys
 import time
 
 from workers.celery_app import celery_app
+from workers.sentry_cron import cron_monitored
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,7 @@ def _min_conf() -> float:
     soft_time_limit=ANALYSIS_BPM_SOFT_TIME_LIMIT,
     time_limit=3300,
 )
+@cron_monitored("workers.tasks.analyze_bpm_previews", time_limit=3300)
 def analyze_bpm_previews(self, batch_size: int = 0):
     """Estimate BPM from Deezer previews for catalog rows missing a bpm.
 
@@ -112,7 +114,7 @@ def _run_analyze_bpm_previews(task, batch_size: int):
 
     engine = get_engine()
 
-    from workers.crawl_logger import CrawlLogger
+    from workers.crawl_logger import CrawlLogger, silent_failure_reason
 
     with Session(engine) as log_session:
         with CrawlLogger(
@@ -228,5 +230,11 @@ def _run_analyze_bpm_previews(task, batch_size: int):
             # work, distinguishable from a full run in crawl_logs.
             result["deadline_hit"] = deadline_hit
             clog.set_stats(result)
+            # E3 L3 — a run that mostly failed is "degraded", not "success".
+            reason = silent_failure_reason(
+                result, total=result["total"], errors=result["errors"]
+            )
+            if reason:
+                clog.mark_degraded(reason)
 
     return result
