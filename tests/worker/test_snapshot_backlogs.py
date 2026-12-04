@@ -470,10 +470,32 @@ class TestFluxBudgetAlert:
                 )
             s.commit()
 
-    def test_flux_over_budget_sets_flag_and_alerts(self, monitoring_task, monkeypatch):
-        # Tiny budget so 2 flux rows exceed it.
-        monkeypatch.setenv("ENRICH_NIGHTLY_BUDGET_BEATPORT", "1")
+    def _flux_calls(self, fake_sentry):
+        return [
+            c for c in fake_sentry.capture_message.call_args_list
+            if c.args and c.args[0].startswith("C12 flux backlog")
+        ]
+
+    def _fake_redis(self, monitoring_task, monkeypatch):
+        store = {}
+
+        class _R:
+            def set(self, key, value, nx=False, ex=None):
+                if nx and key in store:
+                    return None
+                store[key] = value
+                return True
+
+        monkeypatch.setattr(monitoring_task.mod, "_alert_redis", lambda: _R())
+        return store
+
+    def test_flux_over_capacity_sets_flag_and_alerts(
+        self, monitoring_task, monkeypatch
+    ):
+        # Budget 0 → capacity 24 × min(550, 0) = 0, so 2 flux rows exceed it.
+        monkeypatch.setenv("ENRICH_NIGHTLY_BUDGET_BEATPORT", "0")
         self._add_flux_rows(monitoring_task.engine, 2)
+        self._fake_redis(monitoring_task, monkeypatch)
 
         fake_sentry = MagicMock()
         monkeypatch.setitem(sys.modules, "sentry_sdk", fake_sentry)
@@ -483,13 +505,58 @@ class TestFluxBudgetAlert:
 
         bp = payload["enrich"]["beatport"]
         assert bp["flux_never_tried"] == 2
-        assert bp["flux_budget"] == 1
+        assert bp["flux_budget"] == 0
+        assert bp["flux_capacity"] == 0
         assert bp["flux_over_budget"] is True
         # Sentry warning raised with both numbers in the message.
-        assert fake_sentry.capture_message.called
-        assert fake_sentry.capture_message.call_args.kwargs.get("level") == "warning"
-        msg = fake_sentry.capture_message.call_args.args[0]
-        assert "2 never-tried" in msg and "> 1/day" in msg
+        calls = self._flux_calls(fake_sentry)
+        assert len(calls) == 1
+        assert calls[0].kwargs.get("level") == "warning"
+        assert calls[0].kwargs.get("fingerprint") == ["c12-flux-over-capacity"]
+        msg = calls[0].args[0]
+        assert "2 never-tried" in msg and "> 0/day" in msg
+
+    def test_capacity_is_runs_per_day_times_per_run_cap(
+        self, monitoring_task, monkeypatch
+    ):
+        # DIGGY-APP-26: the budget (6000) is a PER-RUN bound; the real daily
+        # capacity is 24 × min(550, 6000) = 13200. Backlog above the budget but
+        # below the capacity must NOT alert.
+        monkeypatch.setenv("ENRICH_NIGHTLY_BUDGET_BEATPORT", "6000")
+        self._add_flux_rows(monitoring_task.engine, 2)
+
+        payload = monitoring_task.mod._run_snapshot_backlogs()
+
+        bp = payload["enrich"]["beatport"]
+        assert bp["flux_budget"] == 6000
+        assert bp["flux_capacity"] == 13200
+        assert bp["flux_over_budget"] is False
+
+    def test_small_budget_bounds_capacity(self, monitoring_task, monkeypatch):
+        # budget < batch_size: each run is capped by the budget → 24 × 1 = 24.
+        monkeypatch.setenv("ENRICH_NIGHTLY_BUDGET_BEATPORT", "1")
+        self._add_flux_rows(monitoring_task.engine, 2)
+
+        payload = monitoring_task.mod._run_snapshot_backlogs()
+
+        bp = payload["enrich"]["beatport"]
+        assert bp["flux_capacity"] == 24
+        assert bp["flux_over_budget"] is False
+
+    def test_flux_alert_deduplicated_across_runs(self, monitoring_task, monkeypatch):
+        # Hourly snapshots used to fire one Sentry event per run (371 events).
+        monkeypatch.setenv("ENRICH_NIGHTLY_BUDGET_BEATPORT", "0")
+        self._add_flux_rows(monitoring_task.engine, 2)
+        self._fake_redis(monitoring_task, monkeypatch)
+
+        fake_sentry = MagicMock()
+        monkeypatch.setitem(sys.modules, "sentry_sdk", fake_sentry)
+        monkeypatch.setattr(monitoring_task.mod, "SENTRY_DSN", "fake-dsn")
+
+        monitoring_task.mod._run_snapshot_backlogs()
+        monitoring_task.mod._run_snapshot_backlogs()
+
+        assert len(self._flux_calls(fake_sentry)) == 1
 
     def test_flux_within_budget_no_alert(self, monitoring_task, monkeypatch):
         monkeypatch.setenv("ENRICH_NIGHTLY_BUDGET_BEATPORT", "6000")

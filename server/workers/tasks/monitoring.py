@@ -423,6 +423,7 @@ def _run_snapshot_backlogs():
         bpm_analysis_candidate_filter,
     )
     from models.base import array_is_empty
+    from workers.beatport_drain import beatport_daily_capacity
     from workers.db import get_engine
     from workers.deezer_enrich import _fold
     from workers.enrichment import count_enrich_backlog
@@ -486,12 +487,17 @@ def _run_snapshot_backlogs():
             session, source="beatport", now=now, priority_floor=FLUX_BAND
         )["never_tried"]
         beatport_budget = _nightly_budget("beatport")
-        flux_over_budget = flux_never_tried > beatport_budget
+        # The budget is a PER-RUN min() bound (no cross-run accounting): compare
+        # to the drain's real daily capacity, runs/day × min(batch, budget)
+        # (DIGGY-APP-26 — comparing to the bare budget fired on a healthy drain).
+        beatport_capacity = beatport_daily_capacity(beatport_budget)
+        flux_over_budget = flux_never_tried > beatport_capacity
         # Additive keys on the existing beatport dict (older snapshots don't carry
         # them; the front stays .get()/Number.isFinite defensive). Always written
         # — not only on alert — so the curve is historised for the admin page.
         beatport_backlog["flux_never_tried"] = flux_never_tried
         beatport_backlog["flux_budget"] = beatport_budget
+        beatport_backlog["flux_capacity"] = beatport_capacity
         beatport_backlog["flux_over_budget"] = flux_over_budget
 
         # Hoisted (was inline in the payload) so the coverage block below can
@@ -785,15 +791,17 @@ def _run_snapshot_backlogs():
     # C12 (L8) — raise a Sentry warning when the live-set flux alone would starve
     # the Beatport backfill. Same guard/style as the rest of the worker (no-op
     # when SENTRY_DSN is unset, e.g. in tests calling _run_snapshot_backlogs
-    # directly). Signal only: nothing is throttled or rescheduled here.
-    if flux_over_budget and SENTRY_DSN:
-        import sentry_sdk
-
-        sentry_sdk.capture_message(
-            "C12 flux backlog exceeds Beatport budget: "
+    # directly). Signal only: nothing is throttled or rescheduled here. Anti-spam
+    # via _send_alert (at most once per ALERT_DEDUP_SECONDS — it used to fire on
+    # every hourly snapshot).
+    if flux_over_budget:
+        _send_alert(
+            "C12 flux backlog exceeds Beatport capacity: "
             f"{flux_never_tried} never-tried flux rows (priority >= {FLUX_BAND}) "
-            f"> {beatport_budget}/day budget — backfill starved, backlog will grow",
+            f"> {beatport_capacity}/day capacity — backfill starved, "
+            "backlog will grow",
             level="warning",
+            fingerprint=["c12-flux-over-capacity"],
         )
 
     # E3 L3 — silent drain failure detections (empty runs, Beatport match

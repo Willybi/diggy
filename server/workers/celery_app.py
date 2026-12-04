@@ -4,6 +4,7 @@ import os
 from celery import Celery
 from celery.schedules import crontab
 from celery.signals import celeryd_init, setup_logging, task_failure
+from workers.beatport_drain import BEATPORT_DRAIN_BATCH_SIZE
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +143,8 @@ celery_app.conf.update(
         "enrich-catalog-beatport-hourly": {
             "task": "workers.tasks.enrich_catalog_beatport",
             "schedule": crontab(minute=0, hour="*"),
-            "kwargs": {"batch_size": 550},
+            # Shared with the monitoring flux alert (workers/beatport_drain.py).
+            "kwargs": {"batch_size": BEATPORT_DRAIN_BATCH_SIZE},
         },
         # E3 L3 — renouvellement proactif du jeton Beatport toutes les 6 h, à
         # :40 pour ne jamais tomber sur le :00 du drain horaire. Vérifie aussi le

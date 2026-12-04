@@ -9,8 +9,12 @@ test_task_refactor.py reads the schedule from source rather than importing it).
 """
 import os
 import re
+import sys
 
 _SERVER_PATH = os.path.join(os.path.dirname(__file__), "../../server")
+# workers.beatport_drain is stdlib-only, importable without celery.
+if _SERVER_PATH not in sys.path:
+    sys.path.insert(0, _SERVER_PATH)
 
 
 def _celery_app_source():
@@ -33,8 +37,17 @@ class TestBeatportHourlySchedule:
         assert "enrich-catalog-beatport-hourly" in source
         # crontab runs every hour (24/7)
         assert 'crontab(minute=0, hour="*")' in source
-        # per-run cap passed as a beat kwarg
-        assert '"batch_size": 550' in source
+        # per-run cap passed as a beat kwarg, via the constant shared with the
+        # monitoring flux alert (DIGGY-APP-26) — still 550.
+        assert '"batch_size": BEATPORT_DRAIN_BATCH_SIZE' in source
+        from workers.beatport_drain import (
+            BEATPORT_DRAIN_BATCH_SIZE,
+            BEATPORT_DRAIN_RUNS_PER_DAY,
+        )
+
+        assert BEATPORT_DRAIN_BATCH_SIZE == 550
+        # runs/day must mirror the hour="*" crontab asserted above
+        assert BEATPORT_DRAIN_RUNS_PER_DAY == 24
         # exactly one beat entry references the task now
         assert (
             source.count('"task": "workers.tasks.enrich_catalog_beatport"') == 1
