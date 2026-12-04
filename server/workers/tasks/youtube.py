@@ -196,6 +196,7 @@ async def _crawl_channels(session_factory, client, limiter, *, api_key, deadline
     from collections import Counter
     from datetime import datetime, timezone
 
+    import httpx
     from models import Channel, DJSet
     from sqlalchemy import select, update
     from workers import youtube
@@ -264,6 +265,20 @@ async def _crawl_channels(session_factory, client, limiter, *, api_key, deadline
                 chan_name,
                 external_id,
                 exc_info=True,
+            )
+            continue
+        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            # Transient network failure: same treatment as a non-200 (skip, not
+            # stamped, the next run retries it) — a WARNING, not a Sentry error
+            # (DIGGY-APP-27: a ReadTimeout on one feed was reported as an error).
+            stats["feed_errors"] += 1
+            feed_error_codes[type(exc).__name__] += 1
+            logger.warning(
+                "crawl_youtube_channels: transient network error for %s (%s): "
+                "%s, skipping channel (not stamped)",
+                chan_name,
+                external_id,
+                type(exc).__name__,
             )
             continue
         except Exception as exc:

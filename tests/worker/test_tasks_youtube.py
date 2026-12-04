@@ -531,6 +531,49 @@ class TestCrawlChannelsCore:
         assert stats["feed_errors"] == 4
         assert stats["feed_error_codes"] == "404:2, 500:1, TimeoutError:1"
 
+    def test_feed_network_timeout_is_a_warning_not_an_error(
+        self, youtube_task, monkeypatch, caplog
+    ):
+        # DIGGY-APP-27: an httpx ReadTimeout on one feed is transient — skipped,
+        # not stamped, counted, but logged as a WARNING (no Sentry error event).
+        import logging
+
+        import httpx
+        from workers import youtube as yt
+
+        async def _feed(client, channel_id):
+            if channel_id == "UC_slow":
+                raise httpx.ReadTimeout("read timed out")
+            return [_video("VID_OK", "Good set")]
+
+        async def _durations(client, video_ids, api_key):
+            return {v: 3600 for v in video_ids}
+
+        monkeypatch.setattr(yt, "fetch_channel_feed", _feed)
+        monkeypatch.setattr(yt, "fetch_video_durations", _durations)
+
+        def _seed(session):
+            _seed_channel(session, external_id="UC_slow", name="Slow")
+            _seed_channel(session, external_id="UC_good", name="Good")
+
+        def _read(session):
+            from models import Channel
+
+            slow = session.query(Channel).filter_by(external_id="UC_slow").one()
+            return slow.last_checked_at is not None
+
+        with caplog.at_level(logging.WARNING, logger="workers.tasks.youtube"):
+            out = _run_core(_seed, _read, api_key="KEY", deadline=float("inf"))
+        stats = out["stats"]
+
+        assert stats["channels"] == 1
+        assert stats["feed_errors"] == 1
+        assert stats["feed_error_codes"] == "ReadTimeout:1"
+        assert out["snapshot"] is False  # not stamped → retried next run
+        yt_records = [r for r in caplog.records if r.name == "workers.tasks.youtube"]
+        assert any(r.levelno == logging.WARNING for r in yt_records)
+        assert not any(r.levelno >= logging.ERROR for r in yt_records)
+
     def test_duration_error_is_counted_separately(self, youtube_task, monkeypatch):
         from workers import youtube as yt
 
