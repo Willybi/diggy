@@ -21,3 +21,7 @@ psycopg2-binary
 pgvector
 python-json-logger
 defusedxml
+# opentelemetry-api 1.46.0 changed _logs.get_logger's signature and breaks the
+# telemetry module of recent fastapi (TypeError on every request). Prod
+# (fastapi 0.141.1) doesn't ship opentelemetry; remove the cap once fastapi adapts.
+opentelemetry-api<1.46
