@@ -348,6 +348,79 @@ class TestIntegrityBlock:
         }
 
 
+    def test_divergence_join_then_window_equivalence(self, monitoring_task):
+        """Join-then-window rewrite (2026-12-04): same first-M2M pick and the
+        same row filters as the former correlated subquery."""
+        engine = monitoring_task.engine
+        with Session(engine) as s:
+            # Added in this order → alpha.id < bravo.id < charlie.id < delta.id.
+            alpha = Artist(name="Alpha", normalized_name="alpha")
+            bravo = Artist(name="Bravo", normalized_name="bravo")
+            charlie = Artist(name="Charlie", normalized_name="charlie")
+            delta = Artist(name="Delta", normalized_name="delta")
+            s.add_all([alpha, bravo, charlie, delta])
+            s.flush()
+
+            def _entry(key, artist, **ids):
+                e = CatalogEntry(
+                    title=key, artist=artist, normalized_key=key, **ids
+                )
+                s.add(e)
+                s.flush()
+                return e
+
+            def _link(entry, artist, position=None):
+                s.add(
+                    CatalogArtist(
+                        catalog_id=entry.id, artist_id=artist.id, position=position
+                    )
+                )
+
+            # (1a) min position wins: Bravo(1) before Alpha(2) → "Bravo" == flat
+            # → 0. Picking Alpha would wrongly count.
+            min_pos = _entry("k-minpos", "Bravo", deezer_id="dz-a")
+            _link(min_pos, alpha, 2)
+            _link(min_pos, bravo, 1)
+            # (1b) NULL position sorts LAST: Bravo(5) before Alpha(NULL) →
+            # "Alpha" vs "Bravo" → +1. NULL-first would pick Alpha → 0.
+            null_last = _entry("k-null", "Alpha", deezer_id="dz-b")
+            _link(null_last, alpha, None)
+            _link(null_last, bravo, 5)
+            # (1c) equal position → lowest artist_id: Charlie before Delta →
+            # "Delta" vs "Charlie" → +1. Picking Delta would give 0.
+            tie = _entry("k-tie", "Delta", beatport_id="bp-c")
+            _link(tie, delta, 0)
+            _link(tie, charlie, 0)
+            # (2) enriched but no M2M link → dropped by the inner join → 0
+            # (counted in missing_m2m_link instead).
+            _entry("k-nolink", "Zulu", deezer_id="dz-d")
+            # (3) not enriched (no beatport_id/deezer_id) → 0 despite the
+            # obvious divergence.
+            not_enriched = _entry("k-noid", "Alpha")
+            _link(not_enriched, delta, 0)
+            # (4) empty / blank flat artist → ignored → 0.
+            empty = _entry("k-empty", "", deezer_id="dz-e")
+            _link(empty, delta, 0)
+            blank = _entry("k-blank", "  ", deezer_id="dz-f")
+            _link(blank, delta, 0)
+            # (5) 3 artists, diverging first name "Alpha" vs "Echo" → counted
+            # ONCE (+1), not once per joined artist row.
+            multi = _entry("k-multi", "Echo", deezer_id="dz-g")
+            _link(multi, alpha, 0)
+            _link(multi, bravo, 1)
+            _link(multi, charlie, 2)
+            s.commit()
+
+        payload = monitoring_task.mod._run_snapshot_backlogs()
+
+        # null_last + tie + multi = 3. missing_m2m_link: only k-nolink has a
+        # non-blank flat artist and no link at all.
+        assert payload["integrity"] == {
+            "artist_divergence": 3,
+            "missing_m2m_link": 1,
+        }
+
+
 class TestCoverageBlock:
     """Observabilité L1: per-dimension coverage + 8-dim completeness matrix."""
 
@@ -447,6 +520,60 @@ class TestCoverageBlock:
             isinstance(v, bool) for c in cov["top_combos"]
             for v in c["dims"].values()
         )
+
+
+    def test_in_subselects_count_each_title_once(self, monitoring_task):
+        """IN rewrite (2026-12-04): another model's embedding is not coverage,
+        and a multi-artist title counts once in artist_link/total/completeness."""
+        engine = monitoring_task.engine
+        with Session(engine) as s:
+            a1 = Artist(name="A1", normalized_name="a1")
+            a2 = Artist(name="A2", normalized_name="a2")
+            a3 = Artist(name="A3", normalized_name="a3")
+            multi = CatalogEntry(title="M", artist="A1", normalized_key="m - a1")
+            single = CatalogEntry(title="S", artist="A1", normalized_key="s - a1")
+            s.add_all([a1, a2, a3, multi, single])
+            s.flush()
+            for pos, a in enumerate((a1, a2, a3)):
+                s.add(CatalogArtist(catalog_id=multi.id, artist_id=a.id, position=pos))
+            s.add(CatalogArtist(catalog_id=single.id, artist_id=a1.id))
+            # multi: embedding of ANOTHER model name → not covered.
+            s.add(
+                TrackEmbedding(
+                    catalog_id=multi.id,
+                    model_name="other-model",
+                    model_version=MODEL_VERSION,
+                    embedding=[0.0] * EMBEDDING_DIM,
+                )
+            )
+            # single: frozen model → covered.
+            s.add(
+                TrackEmbedding(
+                    catalog_id=single.id,
+                    model_name=MODEL_NAME,
+                    model_version=MODEL_VERSION,
+                    embedding=[0.0] * EMBEDDING_DIM,
+                )
+            )
+            s.commit()
+
+        payload = monitoring_task.mod._run_snapshot_backlogs()
+
+        cov = payload["coverage"]
+        assert cov["total"] == 2
+        assert cov["artist_link"] == {"covered": 2}
+        assert cov["embedding"] == {"covered": 1}
+        # multi = artist_link only (1 dim); single = artist_link + embedding (2).
+        assert cov["completeness"]["1"] == 1
+        assert cov["completeness"]["2"] == 1
+        assert sum(cov["completeness"].values()) == cov["total"]
+        by_count = {
+            sum(c["dims"].values()): c for c in cov["top_combos"]
+        }
+        assert by_count[1]["count"] == 1
+        assert by_count[1]["dims"]["artist_link"] is True
+        assert by_count[1]["dims"]["embedding"] is False
+        assert by_count[2]["dims"]["embedding"] is True
 
 
 class TestFluxBudgetAlert:

@@ -48,9 +48,12 @@ CRAWL_LOG_REAP_AGE_HOURS = int(os.environ.get("CRAWL_LOG_REAP_AGE_HOURS", "4"))
 FLUX_BAND = int(os.environ.get("C12_FLUX_PRIORITY", "100"))
 
 # AV14 (triage Sentry 2026-11-13, DIGGY-APP-1V/1T) — the integrity + coverage
-# blocks scan the WHOLE catalog (>1M rows, a correlated subquery per row for the
-# divergence pair, an 8-flag GROUP BY with 2 EXISTS per row for coverage) and
-# grow linearly with it. Both are read from the LATEST snapshot only (no
+# blocks scan the WHOLE catalog (>1M rows: a catalog ⋈ catalog_artists ⋈ artists
+# join numbered by row_number() for the divergence pair — join-then-window; an
+# 8-flag GROUP BY whose embedding/artist_link flags are uncorrelated IN
+# sub-selects for coverage) and grow linearly with it. Rewritten 2026-12-04 from
+# a per-row correlated subquery / 2 per-row EXISTS: 13.4 s -> 2.6 s and
+# 4.8 s -> 2.7 s measured in prod. Both are read from the LATEST snapshot only (no
 # time-series), and move slowly, so they are recomputed every N hours and
 # carried forward verbatim in between. 0 or 1 = recompute on every run.
 HEAVY_METRICS_INTERVAL_HOURS = int(
@@ -525,32 +528,42 @@ def _run_snapshot_backlogs():
                 CatalogEntry.artist.isnot(None),
                 func.trim(CatalogEntry.artist) != "",
             )
-            first_m2m_name = (
-                select(Artist.name)
-                .where(
-                    CatalogArtist.artist_id == Artist.id,
-                    CatalogArtist.catalog_id == CatalogEntry.id,
-                )
-                .order_by(
-                    func.coalesce(CatalogArtist.position, _NULL_POSITION_LAST).asc(),
-                    CatalogArtist.artist_id.asc(),
-                )
-                .limit(1)
-                .scalar_subquery()
-            )
-            candidates = (
+            # Join-then-window (2026-12-04): the former correlated scalar
+            # subquery for the first M2M name was re-evaluated 3x per row by PG
+            # once the `candidates` subquery got flattened (label referenced
+            # several times) — 13.4 s in prod. One join catalog ⋈ catalog_artists
+            # ⋈ artists numbered per title (min position first, NULL last,
+            # artist_id tie-break) keeps the SAME first name; rn = 1 picks it.
+            # The inner join drops a title with no M2M link, exactly like the
+            # former `m2m IS NOT NULL`. Join BEFORE windowing: windowing
+            # catalog_artists alone then joining catalog picks a bad plan (8.6 s).
+            ranked = (
                 select(
                     CatalogEntry.artist.label("flat"),
-                    first_m2m_name.label("m2m"),
+                    Artist.name.label("m2m"),
+                    func.row_number()
+                    .over(
+                        partition_by=CatalogEntry.id,
+                        order_by=(
+                            func.coalesce(
+                                CatalogArtist.position, _NULL_POSITION_LAST
+                            ).asc(),
+                            CatalogArtist.artist_id.asc(),
+                        ),
+                    )
+                    .label("rn"),
                 )
+                .select_from(CatalogEntry)
+                .join(CatalogArtist, CatalogArtist.catalog_id == CatalogEntry.id)
+                .join(Artist, Artist.id == CatalogArtist.artist_id)
                 .where(enriched, has_flat_artist)
                 .subquery()
             )
             pairs = session.execute(
-                select(candidates.c.flat, candidates.c.m2m).where(
-                    candidates.c.m2m.isnot(None),
-                    func.lower(func.trim(candidates.c.flat))
-                    != func.lower(func.trim(candidates.c.m2m)),
+                select(ranked.c.flat, ranked.c.m2m).where(
+                    ranked.c.rn == 1,
+                    func.lower(func.trim(ranked.c.flat))
+                    != func.lower(func.trim(ranked.c.m2m)),
                 )
             ).all()
             artist_divergence = 0
@@ -591,16 +604,17 @@ def _run_snapshot_backlogs():
                 # Dialect-neutral non-empty array (SQLite backs the test harness).
                 "genres": not_(array_is_empty(CatalogEntry.genres)),
                 "artwork": CatalogEntry.has_artwork.is_(True),
-                "embedding": select(TrackEmbedding.id)
-                .where(TrackEmbedding.catalog_id == CatalogEntry.id, *_emb_model)
-                .exists(),
-                "artist_link": select(CatalogArtist.catalog_id)
-                .where(CatalogArtist.catalog_id == CatalogEntry.id)
-                .exists(),
+                # Uncorrelated IN (2026-12-04), not a correlated EXISTS per row:
+                # PG hashes the sub-select once (4.8 s -> 2.7 s in prod).
+                # catalog_id is never NULL (FK NOT NULL / PK), so no IN/NULL trap.
+                "embedding": CatalogEntry.id.in_(
+                    select(TrackEmbedding.catalog_id).where(*_emb_model)
+                ),
+                "artist_link": CatalogEntry.id.in_(select(CatalogArtist.catalog_id)),
             }
             dim_names = list(core_dims)
             # Flags materialised in a subquery so the outer GROUP BY targets plain
-            # columns (grouping by correlated EXISTS expressions is not portable).
+            # columns (grouping by CASE/IN-subquery expressions is not portable).
             flags = (
                 select(
                     *[
