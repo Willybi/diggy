@@ -37,6 +37,8 @@ from schemas import (
     CrawlLogsResponse,
     DeezerArtistHit,
     DeezerGenreLookupResponse,
+    DiscoveredPlaylistListOut,
+    DiscoveredPlaylistOut,
     DismissedListOut,
     EnrichBeatportResponse,
     FetchPlaylistArtworksResponse,
@@ -46,6 +48,10 @@ from schemas import (
     MonitoringSeriesResponse,
     NoDeezerResponse,
     OkResponse,
+    PlaylistAcceptOut,
+    PlaylistCandidateListOut,
+    PlaylistCandidateOut,
+    PlaylistDismissedOut,
     ResetBeatportResponse,
     ResolveIn,
     SetArtistAddResponse,
@@ -64,7 +70,9 @@ from services import (
     cohort_service,
     genre_service,
     monitoring_service,
+    playlist_discovery_service,
     set_dedup_service,
+    watchlist_service,
 )
 from services.image_service import ImageService
 from sqlalchemy import func, select
@@ -1056,5 +1064,195 @@ async def update_channel_override(
         raise HTTPException(404, str(e))
 
     await _audit(db, admin, "channel_override", "channel", channel_id, changes)
+    await db.commit()
+    return item
+
+
+# ---------- Auto-discovered playlists (C15.0) ----------
+# Literal routes (/candidates, /auto, /dismissed, /discover) are declared BEFORE
+# the parameterised /{watched_id}/... ones.
+
+
+@router.get("/playlists/candidates", response_model=PlaylistCandidateListOut)
+async def list_playlist_candidates(
+    state: Literal["candidate", "dismissed", "accepted"] = "candidate",
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    """Discovered playlists in ``state``, best score first (NULL last). Thin
+    router — the listing lives in playlist_discovery_service."""
+    return await playlist_discovery_service.list_candidates(
+        db, state=state, limit=limit, offset=offset
+    )
+
+
+@router.get("/playlists/auto", response_model=DiscoveredPlaylistListOut)
+async def list_auto_playlists(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    """Playlists the discovery follows on its own (origin='auto', still watched),
+    with their scoring signals. Thin router."""
+    return await playlist_discovery_service.list_auto(db, limit=limit, offset=offset)
+
+
+@router.get("/playlists/dismissed", response_model=PlaylistDismissedOut)
+async def list_dismissed_playlists(
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    """The « Écartés » view: dismissed candidates + retired playlists
+    (watched=false, any origin). Thin router."""
+    return await playlist_discovery_service.list_dismissed(db)
+
+
+@router.post("/playlists/discover", response_model=SyncQueued)
+async def trigger_playlist_discovery(
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Fire-and-forget: run the playlist discovery now (queue enrich, external
+    APIs). Poll via /tasks/{id}."""
+    result = celery.send_task("workers.tasks.discover_playlists", queue="enrich")
+    await _audit(
+        db, admin, "playlist_discover", "playlist", None, {"task_id": result.id}
+    )
+    await db.commit()
+    return SyncQueued(status="queued", task_id=result.id)
+
+
+@router.post(
+    "/playlists/candidates/{candidate_id}/accept", response_model=PlaylistAcceptOut
+)
+async def accept_playlist_candidate(
+    candidate_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Follow a candidate (a manual watched playlist is created or reactivated)
+    and queue its first crawl. 404 on an unknown id, 400 if already accepted.
+    The service resolves, the router audits + commits, THEN dispatches the crawl
+    best-effort (the nightly crawl_radar covers a failed dispatch)."""
+    try:
+        playlist_id = await playlist_discovery_service.accept_candidate(
+            db, candidate_id
+        )
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    await _audit(
+        db,
+        admin,
+        "playlist_candidate_accept",
+        "playlist_candidate",
+        candidate_id,
+        {"playlist_id": playlist_id},
+    )
+    await db.commit()
+    candidate = await playlist_discovery_service.get_candidate(db, candidate_id)
+
+    try:
+        await watchlist_service._trigger_crawl(playlist_id, db)
+    except Exception:
+        logger.warning(
+            "accept_playlist_candidate: crawl dispatch failed for playlist %s "
+            "(best-effort)",
+            playlist_id,
+            exc_info=True,
+        )
+    return {"playlist_id": playlist_id, "candidate": candidate}
+
+
+@router.post(
+    "/playlists/candidates/{candidate_id}/dismiss",
+    response_model=PlaylistCandidateOut,
+)
+async def dismiss_playlist_candidate(
+    candidate_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Set a candidate aside (reversible via /reinstate). 404 on an unknown id."""
+    try:
+        item = await playlist_discovery_service.dismiss_candidate(db, candidate_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+    await _audit(
+        db, admin, "playlist_candidate_dismiss", "playlist_candidate", candidate_id, {}
+    )
+    await db.commit()
+    return item
+
+
+@router.post(
+    "/playlists/candidates/{candidate_id}/reinstate",
+    response_model=PlaylistCandidateOut,
+)
+async def reinstate_playlist_candidate(
+    candidate_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Undo a dismissal (dismissed → candidate). 404 on an unknown id, 400 when
+    the candidate is not dismissed."""
+    try:
+        item = await playlist_discovery_service.reinstate_candidate(db, candidate_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    await _audit(
+        db,
+        admin,
+        "playlist_candidate_reinstate",
+        "playlist_candidate",
+        candidate_id,
+        {},
+    )
+    await db.commit()
+    return item
+
+
+@router.post("/playlists/{watched_id}/retire", response_model=DiscoveredPlaylistOut)
+async def retire_playlist(
+    watched_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Stop crawling a playlist (watched=false, kept). 404 on an unknown id."""
+    try:
+        item = await playlist_discovery_service.retire_playlist(db, watched_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+    await _audit(db, admin, "playlist_retire", "playlist", watched_id, {})
+    await db.commit()
+    return item
+
+
+@router.post(
+    "/playlists/{watched_id}/reinstate", response_model=DiscoveredPlaylistOut
+)
+async def reinstate_playlist(
+    watched_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Watch a retired playlist again (low_streak reset, origin unchanged). 404
+    on an unknown id."""
+    try:
+        item = await playlist_discovery_service.reinstate_playlist(db, watched_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+    await _audit(db, admin, "playlist_reinstate", "playlist", watched_id, {})
     await db.commit()
     return item

@@ -668,6 +668,71 @@ class TestLoadCrawlablePlaylists:
         assert playlists[0]["last_crawled_at"] is None
         assert playlists[0]["has_followers"] is False
 
+    def test_retired_playlist_is_excluded(self, sync_session):
+        """C15.0: a retired playlist (watched=False) is kept but never crawled;
+        a watched one (explicit True or the default) is still returned."""
+        s = sync_session
+        retired = self._make_entity(s, external_id="dz-retired")
+        retired.watched = False
+        retired.origin = "auto"
+        explicit = self._make_entity(s, external_id="dz-watched")
+        explicit.watched = True
+        self._make_entity(s, external_id="dz-default")
+        s.commit()
+
+        playlists = self._radar()._load_crawlable_playlists(s)
+
+        assert {pl["external_id"] for pl in playlists} == {
+            "dz-watched", "dz-default",
+        }
+
+
+# ── PlaylistCandidate (C15.0 model) ─────────────────────────────────────────────
+
+
+class TestPlaylistCandidateModel:
+    def test_defaults_persisted(self, sync_session):
+        from models import PlaylistCandidate
+
+        s = sync_session
+        c = PlaylistCandidate(source="deezer", external_id="dz-cand-1")
+        s.add(c)
+        s.commit()
+        s.expire_all()
+
+        row = s.execute(select(PlaylistCandidate)).scalar_one()
+        assert row.state == "candidate"
+        assert row.score is None
+        assert row.signals is None
+        assert row.decided_at is None
+
+    def test_watched_entity_defaults(self, sync_session):
+        s = sync_session
+        s.add(WatchedEntity(external_id="dz-def", source="deezer"))
+        s.commit()
+        s.expire_all()
+
+        e = s.execute(select(WatchedEntity)).scalar_one()
+        assert e.origin == "manual"
+        assert e.watched is True
+        assert e.signals is None
+
+    def test_unique_source_external_id(self, sync_session):
+        from models import PlaylistCandidate
+        from sqlalchemy.exc import IntegrityError
+
+        s = sync_session
+        s.add(PlaylistCandidate(source="deezer", external_id="dz-dup"))
+        s.commit()
+        # same external id on another source is a distinct playlist
+        s.add(PlaylistCandidate(source="tidal", external_id="dz-dup"))
+        s.commit()
+
+        s.add(PlaylistCandidate(source="deezer", external_id="dz-dup"))
+        with pytest.raises(IntegrityError):
+            s.commit()
+        s.rollback()
+
 
 # ── _crawl_decision (C6.e adaptive cadence) ─────────────────────────────────────
 

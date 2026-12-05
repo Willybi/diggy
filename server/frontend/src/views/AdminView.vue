@@ -38,6 +38,8 @@
 
     <AdminChannels v-else-if="activeTab === 'channels'" />
 
+    <AdminPlaylists v-else-if="activeTab === 'playlists'" />
+
     <AdminSets v-else-if="activeTab === 'sets'" />
     <AdminGenres v-else-if="activeTab === 'genres'" />
 
@@ -63,6 +65,7 @@ import AdminArtists from '../components/admin/AdminArtists.vue'
 import AdminFlags from '../components/admin/AdminFlags.vue'
 import AdminCohort from '../components/admin/AdminCohort.vue'
 import AdminChannels from '../components/admin/AdminChannels.vue'
+import AdminPlaylists from '../components/admin/AdminPlaylists.vue'
 import AdminSets from '../components/admin/AdminSets.vue'
 import AdminGenres from '../components/admin/AdminGenres.vue'
 import AdminBeatport from '../components/admin/AdminBeatport.vue'
@@ -71,11 +74,12 @@ import AdminMonitoring from '../components/admin/AdminMonitoring.vue'
 import AdminCrawl from '../components/admin/AdminCrawl.vue'
 import AdminAuditLog from '../components/admin/AdminAuditLog.vue'
 
-// IA à 8 onglets (D10 + C14.a + C14.b). Chaque onglet monte un ou plusieurs composants (cf. template) :
+// IA à 9 onglets (D10 + C14.a + C14.b + C15.0). Chaque onglet monte un ou plusieurs composants (cf. template) :
 //   overview       → AdminOverview
 //   artists        → AdminArtists + AdminFlags (l'ancien onglet Flags est absorbé ici)
 //   cohorte        → AdminCohort (C14.a : cohorte d'artistes dérivée — veille Deezer)
 //   channels       → AdminChannels (C14.b : chaînes YouTube surveillées — veille de sets)
+//   playlists      → AdminPlaylists (C15.0 : playlists éditoriales découvertes — curation)
 //   sets           → AdminSets
 //   genres         → AdminGenres
 //   enrichment     → AdminBeatport + AdminEnrichmentActions (ancien onglet Beatport absorbé)
@@ -85,6 +89,7 @@ const tabs = [
   { id: 'artists', label: 'Artistes' },
   { id: 'cohorte', label: 'Cohorte' },
   { id: 'channels', label: 'Chaînes' },
+  { id: 'playlists', label: 'Playlists' },
   { id: 'sets', label: 'Sets' },
   { id: 'genres', label: 'Genres' },
   { id: 'enrichment', label: 'Enrichissement' },

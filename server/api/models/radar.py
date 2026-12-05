@@ -1,5 +1,6 @@
 from database import Base
 from sqlalchemy import (
+    JSON,
     Boolean,
     Column,
     DateTime,
@@ -36,6 +37,56 @@ class WatchedEntity(Base):
     owner = Column(String(255), nullable=True)
     current_task_id = Column(String(255), nullable=True)
     crawl_started_at = Column(DateTime(timezone=True), nullable=True)
+    # C15.0: 'manual' (followed by a human) | 'auto' (auto-discovered) — plain
+    # String, no PG enum. A human follow resets it to 'manual', which protects
+    # the playlist from the automatic retirement of stale 'auto' playlists.
+    origin = Column(
+        String(10), nullable=False, default="manual", server_default="manual"
+    )
+    # C15.0: False = retired playlist — kept (radar_tracks history feeds the
+    # trends) and still listed, but never crawled again by crawl_radar.
+    watched = Column(Boolean, nullable=False, default=True, server_default="true")
+    # C15.0: snapshot of the discovery scoring signals (filled by later lots)
+    signals = Column(JSON, nullable=True)
+
+
+class PlaylistCandidate(Base):
+    """Auto-discovered playlist proposed to the admin (C15.0).
+
+    One row per platform playlist (``source`` + ``external_id`` unique).
+    ``state`` is an application-level label ('candidate' | 'dismissed' |
+    'accepted'), a plain String (no PG enum). ``score`` / ``signals`` snapshot
+    the discovery scoring; ``first_seen_at`` / ``last_evaluated_at`` /
+    ``decided_at`` timestamp the discovery, the last re-scoring and the admin
+    decision.
+    """
+
+    __tablename__ = "playlist_candidates"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    # 'deezer' | 'tidal' (plain String, no PG enum)
+    source = Column(String(64), nullable=False)
+    external_id = Column(String(64), nullable=False)
+    title = Column(String(255), nullable=True)
+    owner = Column(String(255), nullable=True)
+    track_count = Column(Integer, nullable=True)
+    fans = Column(Integer, nullable=True)
+    # Application values: 'candidate' | 'dismissed' | 'accepted'
+    state = Column(
+        String(20), nullable=False, default="candidate", server_default="candidate"
+    )
+    score = Column(Float, nullable=True)
+    signals = Column(JSON, nullable=True)
+    first_seen_at = Column(DateTime(timezone=True), nullable=True)
+    last_evaluated_at = Column(DateTime(timezone=True), nullable=True)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "source", "external_id", name="uq_playlist_candidate_source_external"
+        ),
+        Index("ix_playlist_candidates_state", "state"),
+    )
 
 
 class UserFollow(Base):

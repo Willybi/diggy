@@ -47,6 +47,7 @@ const STUBS = {
   AdminFlags: { template: '<div class="stub-flags"></div>' },
   AdminCohort: { template: '<div class="stub-cohort"></div>' },
   AdminChannels: { template: '<div class="stub-channels"></div>' },
+  AdminPlaylists: { template: '<div class="stub-playlists"></div>' },
   AdminSets: { template: '<div class="stub-sets"></div>' },
   AdminGenres: { template: '<div class="stub-genres"></div>' },
   AdminBeatport: { template: '<div class="stub-beatport"></div>' },
@@ -82,18 +83,21 @@ describe('AdminView', () => {
     expect(apiMock.get).toHaveBeenCalledTimes(1)
   })
 
-  it('renders the 8 tabs of the new IA in order', async () => {
+  // C15.0 : 9e onglet « Playlists » (curation des playlists découvertes), inséré
+  // volontairement juste après « Chaînes » — la liste figée passe de 8 à 9.
+  it('renders the 9 tabs of the IA in order', async () => {
     const wrapper = await mountView()
     const texts = wrapper.findAll('.tab-btn').map((b) => b.text())
-    expect(texts).toHaveLength(8)
+    expect(texts).toHaveLength(9)
     expect(texts[0]).toContain('Aperçu')
     expect(texts[1]).toContain('Artistes')
     expect(texts[2]).toContain('Cohorte')
     expect(texts[3]).toContain('Chaînes')
-    expect(texts[4]).toContain('Sets')
-    expect(texts[5]).toContain('Genres')
-    expect(texts[6]).toContain('Enrichissement')
-    expect(texts[7]).toContain('Observabilité')
+    expect(texts[4]).toContain('Playlists')
+    expect(texts[5]).toContain('Sets')
+    expect(texts[6]).toContain('Genres')
+    expect(texts[7]).toContain('Enrichissement')
+    expect(texts[8]).toContain('Observabilité')
   })
 
   it('lands on the Aperçu tab by default (no tab param)', async () => {
@@ -136,6 +140,13 @@ describe('AdminView', () => {
     expect(wrapper.find('.stub-channels').exists()).toBe(true)
     expect(wrapper.find('.stub-cohort').exists()).toBe(false)
     expect(tabByLabel(wrapper, 'Chaînes').classes()).toContain('active')
+  })
+
+  it('mounts AdminPlaylists on the playlists tab', async () => {
+    const wrapper = await mountView('playlists')
+    expect(wrapper.find('.stub-playlists').exists()).toBe(true)
+    expect(wrapper.find('.stub-channels').exists()).toBe(false)
+    expect(tabByLabel(wrapper, 'Playlists').classes()).toContain('active')
   })
 
   it('stacks Beatport + EnrichmentActions on the enrichment tab', async () => {

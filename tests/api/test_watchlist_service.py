@@ -61,6 +61,55 @@ class TestRequestCrawlCooldown:
         trigger.assert_awaited_once()
 
 
+# ── C15.0 : un suivi humain réactive une playlist retirée ─────────────────────
+
+async def _make_retired_entity(db, external_id):
+    entity = WatchedEntity(
+        external_id=external_id,
+        source="deezer",
+        title="Retired PL",
+        origin="auto",
+        watched=False,
+    )
+    db.add(entity)
+    await db.commit()
+    await db.refresh(entity)
+    return entity
+
+
+class TestHumanFollowReactivates:
+    async def test_follow_playlist_reactivates_and_marks_manual(
+        self, db, auth_user, mocker
+    ):
+        mocker.patch("services.watchlist_service._trigger_crawl")
+        entity = await _make_retired_entity(db, "c15-follow")
+
+        result = await watchlist_service.follow_playlist(db, auth_user.id, entity.id)
+
+        assert result.watched is True
+        assert result.origin == "manual"
+
+    async def test_add_watched_existing_row_reactivates_and_marks_manual(
+        self, db, auth_user, mocker
+    ):
+        from types import SimpleNamespace
+
+        mocker.patch("services.watchlist_service._trigger_crawl")
+        fetch = mocker.patch("services.watchlist_service._fetch_deezer_playlist")
+        entity = await _make_retired_entity(db, "c15-add")
+
+        body = SimpleNamespace(
+            external_id="c15-add", source="deezer", description=None
+        )
+        result = await watchlist_service.add_watched(db, auth_user.id, body)
+
+        assert result.id == entity.id
+        assert result.watched is True
+        assert result.origin == "manual"
+        # existing row reused, no metadata re-fetch
+        fetch.assert_not_called()
+
+
 # ── get_detail : contrat refonte (tracks + agrégats) ──────────────────────────
 
 async def _make_playlist(db, external_id):

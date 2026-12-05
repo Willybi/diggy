@@ -406,6 +406,11 @@ async def add_watched(db: AsyncSession, user_id: int | None, body):
         ):
             entity.has_artwork = True
 
+    # C15.0: a human follow reactivates a retired playlist and protects it
+    # from the automatic retirement of stale 'auto' playlists
+    entity.watched = True
+    entity.origin = "manual"
+
     follow = UserFollow(
         user_id=user_id,
         entity_id=entity.id,
@@ -438,6 +443,11 @@ async def follow_playlist(db: AsyncSession, user_id: int | None, entry_id: int):
     )
     if follow_result.scalar_one_or_none():
         raise ValueError("Already following")
+
+    # C15.0: a human follow reactivates a retired playlist and protects it
+    # from the automatic retirement of stale 'auto' playlists
+    entity.watched = True
+    entity.origin = "manual"
 
     follow = UserFollow(
         user_id=user_id, entity_id=entry_id, followed_at=datetime.now(timezone.utc)

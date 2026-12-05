@@ -1,7 +1,7 @@
 # Diggy - Database Schema
 
 > **Auto-generated** from `server/api/models/`. Do not edit below the MANUAL block — regenerate via `/schema_doc`.
-> 35 tables across 7 domains.
+> 36 tables across 7 domains.
 
 <!-- MANUAL:BEGIN -->
 ## Conventions & domain rules
@@ -79,7 +79,7 @@ is auto-generated — do not edit it directly.
 
 **Catalog hub:** `catalog` · `catalog_artists` · `albums` · `catalog_albums` · `track_embeddings` · `user_tracks`
 **Users:** `users` · `user_opinions` · `user_collections` · `collection_items` · `collection_folders`
-**Radar:** `watched_entities` · `user_follows` · `radar_tracks` · `radar_trends` · `user_radar_state`
+**Radar:** `watched_entities` · `playlist_candidates` · `user_follows` · `radar_tracks` · `radar_trends` · `user_radar_state`
 **Artists:** `artists` · `artist_aliases` · `artist_flags` · `followed_artists` · `artist_activity` · `artist_cohort`
 **Sets:** `sets` · `set_artists` · `set_tracks` · `set_flags` · `user_set_follows` · `trackid_index` · `channels`
 **Genres:** `genre_nodes` · `genre_edges` · `genre_mappings`
@@ -327,9 +327,38 @@ PK: `id`
 | `owner` | String(255) | yes |  |  |  |
 | `current_task_id` | String(255) | yes |  |  |  |
 | `crawl_started_at` | DateTime(tz) | yes |  |  |  |
+| `origin` | String(10) | no |  |  | server_default='manual', default='manual' |
+| `watched` | Boolean | no |  |  | server_default='true', default=True |
+| `signals` | JSON | yes |  |  |  |
 
 **Indexes:**
 - `ix_watched_entities_source`: `source`
+
+### `playlist_candidates`
+
+PK: `id`
+
+| Column | Type | Nullable | Unique | FK | Default |
+|--------|------|----------|--------|----|---------|
+| `id` **PK** | Integer | no |  |  |  |
+| `source` | String(64) | no |  |  |  |
+| `external_id` | String(64) | no |  |  |  |
+| `title` | String(255) | yes |  |  |  |
+| `owner` | String(255) | yes |  |  |  |
+| `track_count` | Integer | yes |  |  |  |
+| `fans` | Integer | yes |  |  |  |
+| `state` | String(20) | no |  |  | server_default='candidate', default='candidate' |
+| `score` | Float | yes |  |  |  |
+| `signals` | JSON | yes |  |  |  |
+| `first_seen_at` | DateTime(tz) | yes |  |  |  |
+| `last_evaluated_at` | DateTime(tz) | yes |  |  |  |
+| `decided_at` | DateTime(tz) | yes |  |  |  |
+
+**Indexes:**
+- `ix_playlist_candidates_state`: `state`
+
+**Unique constraints:**
+- `source`, `external_id` (`uq_playlist_candidate_source_external`)
 
 ### `user_follows`
 

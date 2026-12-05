@@ -24,7 +24,8 @@ CADENCE_SLACK_DAYS = 0.25  # 6h: queue latency + crawl duration + clock skew
 def _load_crawlable_playlists(session) -> list[dict]:
     """
     Every watched playlist (C6.e: crawl the whole watchlist — a follower is now
-    a crawl-priority signal, not a filter). has_followers / last_changed_at /
+    a crawl-priority signal, not a filter; C15.0: retired rows, watched=false,
+    are excluded). has_followers / last_changed_at /
     created_at feed the adaptive cadence applied in crawl_radar.
     """
     from sqlalchemy import select
@@ -39,7 +40,11 @@ def _load_crawlable_playlists(session) -> list[dict]:
         .exists()
         .label("has_followers")
     )
-    rows = session.execute(select(WatchedEntity, has_followers_col)).all()
+    # C15.0: a retired playlist (watched=false) is kept for its trend history
+    # but never crawled again by the beat
+    rows = session.execute(
+        select(WatchedEntity, has_followers_col).where(WatchedEntity.watched.is_(True))
+    ).all()
     return [
         {
             "id": e.id,

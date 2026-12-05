@@ -108,6 +108,8 @@ celery_app.conf.update(
         "workers.tasks.reclassify_genres_chunk": {"queue": "enrich"},
         # Verifies set-artist candidates against Deezer (rate-limited) → enrich
         "workers.tasks.link_set_artists": {"queue": "enrich"},
+        # C15.0 — playlist discovery reads the Deezer/Tidal APIs (rate-limited)
+        "workers.tasks.discover_playlists": {"queue": "enrich"},
     },
     # Dead letter queue — consumed by default queue list, inspectable via Redis
     task_default_queue="celery",
@@ -285,6 +287,16 @@ celery_app.conf.update(
         "crawl-youtube-channels-daily": {
             "task": "workers.tasks.crawl_youtube_channels",
             "schedule": crontab(hour=1, minute=30),  # tous les jours à 1h30
+        },
+        # C15.0 — découverte hebdomadaire des playlists éditoriales Deezer/Tidal
+        # (candidates pour l'admin + suivi/retrait « auto » derrière l'interrupteur
+        # PLAYLIST_DISCOVERY_AUTO_FOLLOW, OFF par défaut). Lit les API Deezer/Tidal
+        # (rate-limitées) → queue enrich. Samedi 09h00 : hors de la fenêtre de nuit
+        # (BPM, Deezer 05h) ; coexiste avec le drain Beatport horaire (sources et
+        # quotas distincts). Single-instance via lock:discover_playlists.
+        "discover-playlists-weekly": {
+            "task": "workers.tasks.discover_playlists",
+            "schedule": crontab(day_of_week=6, hour=9, minute=0),  # samedi 9h
         },
     },
 )

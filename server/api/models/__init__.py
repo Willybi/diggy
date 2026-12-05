@@ -35,6 +35,7 @@ from .genre import GenreEdge, GenreMapping, GenreNode  # noqa: F401
 from .monitoring import MetricSnapshot  # noqa: F401
 from .opinion import UserOpinion  # noqa: F401
 from .radar import (  # noqa: F401
+    PlaylistCandidate,
     RadarTrack,
     RadarTrend,
     UserFollow,

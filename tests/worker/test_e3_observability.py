@@ -320,6 +320,7 @@ class TestCronSchedulesMatchBeat:
             "workers.tasks.crawl_youtube_channels",
             "workers.tasks.check_followed_artists",
             "workers.tasks.refresh_beatport_token",
+            "workers.tasks.discover_playlists",
         }
 
     def test_refresh_token_beat_entry_and_route(self):

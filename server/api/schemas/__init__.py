@@ -118,6 +118,14 @@ from .genres import (
 )
 from .import_rb import ImportQueuedResponse, ImportStatusResponse
 from .opinions import OpinionSetResponse, OpinionUpdate
+from .playlist_discovery import (
+    DiscoveredPlaylistListOut,
+    DiscoveredPlaylistOut,
+    PlaylistAcceptOut,
+    PlaylistCandidateListOut,
+    PlaylistCandidateOut,
+    PlaylistDismissedOut,
+)
 from .radar import (
     NewCountResponse,
     RadarFeedItem,
@@ -335,6 +343,13 @@ __all__ = [
     "ArtistChannelResolveOut",
     "ArtistCandidateOut",
     "ArtistCandidateListOut",
+    # playlist discovery (C15.0)
+    "PlaylistCandidateOut",
+    "PlaylistCandidateListOut",
+    "DiscoveredPlaylistOut",
+    "DiscoveredPlaylistListOut",
+    "PlaylistDismissedOut",
+    "PlaylistAcceptOut",
     # cohort
     "CohortItemOut",
     "CohortListOut",
