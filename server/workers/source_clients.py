@@ -136,25 +136,69 @@ def fetch_deezer_tracks(external_id: str) -> list[SourceTrack]:
     return tracks
 
 
+# Deezer serves playlist dates as naive "YYYY-MM-DD HH:MM:SS" strings with no
+# timezone; they are read as Paris local time.
+_DEEZER_DATE_TZ = "Europe/Paris"
+_DEEZER_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+def _parse_deezer_date(value) -> "datetime | None":
+    """Parse a Deezer playlist date (epoch or "YYYY-MM-DD HH:MM:SS") to UTC.
+
+    Returns None when the value is missing or unparsable.
+    """
+    from datetime import timezone
+    from zoneinfo import ZoneInfo
+
+    if value in (None, ""):
+        return None
+    try:
+        return datetime.fromtimestamp(int(value), tz=timezone.utc)
+    except (ValueError, TypeError, OverflowError, OSError):
+        pass
+    for parse in (
+        lambda v: datetime.strptime(v, _DEEZER_DATE_FORMAT),
+        datetime.fromisoformat,
+    ):
+        try:
+            dt = parse(str(value))
+        except (ValueError, TypeError):
+            continue
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ZoneInfo(_DEEZER_DATE_TZ))
+        return dt.astimezone(timezone.utc)
+    return None
+
+
 def deezer_has_changed(external_id: str, last_crawled_at) -> bool:
-    """Check if a Deezer playlist has been modified since last crawl."""
-    from datetime import datetime, timezone
+    """Check if a Deezer playlist has been modified since last crawl.
+
+    The playlist payload carries `mod_date` (last modification), `add_date`
+    and `creation_date` — there is NO `time_mod` field (reading it made every
+    already-crawled playlist look unchanged forever). Any doubt → True: one
+    crawl too many is cheaper than a missed update.
+    """
+    from datetime import timezone
 
     dz_meta = _deezer_get(f"{DEEZER_API}/playlist/{external_id}", external_id)
-    dz_modification_date = dz_meta.get("time_mod") or dz_meta.get("creation_date")
 
-    if not dz_modification_date or not last_crawled_at:
+    if not last_crawled_at:
         return True
 
-    last_crawled = datetime.fromisoformat(str(last_crawled_at)).replace(
-        tzinfo=timezone.utc
-    )
+    dz_mod = None
+    for field in ("mod_date", "add_date", "creation_date"):
+        dz_mod = _parse_deezer_date(dz_meta.get(field))
+        if dz_mod is not None:
+            break
+    if dz_mod is None:
+        return True
+
     try:
-        dz_mod = datetime.fromtimestamp(int(dz_modification_date), tz=timezone.utc)
+        last_crawled = datetime.fromisoformat(str(last_crawled_at))
     except (ValueError, TypeError):
-        dz_mod = datetime.fromisoformat(str(dz_modification_date)).replace(
-            tzinfo=timezone.utc
-        )
+        return True
+    if last_crawled.tzinfo is None:
+        last_crawled = last_crawled.replace(tzinfo=timezone.utc)
 
     return dz_mod > last_crawled
 

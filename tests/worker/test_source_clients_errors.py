@@ -171,6 +171,57 @@ class TestDeezerTypedErrors:
             fetch_deezer_meta("42")
 
 
+# ── Deezer change detection (mod_date) ─────────────────────────────────────────
+
+
+# Last crawl 2026-12-01 12:00 UTC (ISO string, as radar._load_playlists emits it)
+_LAST_CRAWLED = "2026-12-01T12:00:00+00:00"
+
+
+class TestDeezerHasChanged:
+    """deezer_has_changed reads `mod_date` (Paris local), not the absent `time_mod`."""
+
+    def _call(self, monkeypatch, payload, last_crawled=_LAST_CRAWLED):
+        _patch_deezer_responses(monkeypatch, [_FakeResp(payload)])
+        return deezer_has_changed("2143562442", last_crawled)
+
+    def test_mod_date_after_last_crawl_is_changed(self, monkeypatch):
+        assert self._call(monkeypatch, {"mod_date": "2026-12-04 01:05:15"}) is True
+
+    def test_mod_date_before_last_crawl_is_unchanged(self, monkeypatch):
+        assert self._call(monkeypatch, {"mod_date": "2026-11-28 09:00:00"}) is False
+
+    def test_add_date_used_when_mod_date_missing(self, monkeypatch):
+        assert self._call(monkeypatch, {"add_date": "2026-12-03 10:00:00"}) is True
+        assert self._call(monkeypatch, {"add_date": "2026-11-20 10:00:00"}) is False
+
+    def test_no_date_at_all_crawls(self, monkeypatch):
+        assert self._call(monkeypatch, {"title": "New Electronic"}) is True
+
+    def test_unparsable_dates_crawl(self, monkeypatch):
+        assert self._call(monkeypatch, {"mod_date": "not a date"}) is True
+
+    def test_old_creation_date_with_recent_mod_date_is_changed(self, monkeypatch):
+        """Regression: the old code fell back to creation_date (2016) → never recrawled."""
+        payload = {
+            "creation_date": "2016-08-19 10:24:38",
+            "mod_date": "2026-12-04 01:05:15",
+        }
+        assert self._call(monkeypatch, payload) is True
+
+    def test_mod_date_read_as_paris_time(self, monkeypatch):
+        """13:30 Paris = 12:30 UTC (winter) → after a 12:00 UTC crawl; 12:30 Paris is not."""
+        assert self._call(monkeypatch, {"mod_date": "2026-12-01 13:30:00"}) is True
+        assert self._call(monkeypatch, {"mod_date": "2026-12-01 12:30:00"}) is False
+
+    def test_epoch_mod_date_still_supported(self, monkeypatch):
+        epoch = int(datetime(2026, 12, 2, tzinfo=timezone.utc).timestamp())
+        assert self._call(monkeypatch, {"mod_date": epoch}) is True
+
+    def test_no_last_crawl_crawls(self, monkeypatch):
+        assert self._call(monkeypatch, {"mod_date": "2020-01-01 00:00:00"}, None) is True
+
+
 # ── TIDAL translation ──────────────────────────────────────────────────────────
 
 
