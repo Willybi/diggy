@@ -9,7 +9,10 @@ cannot import a tasks module (circular import), and the test harness mocks
 
 # Per-run cap of the hourly drain (enrich_catalog_beatport kwargs). Calibrated to
 # finish under the 3000s soft limit (see the beat comment in celery_app.py).
-BEATPORT_DRAIN_BATCH_SIZE = 550
+# E3 (2026-12-05): 550 → 700. On the API v4 a run of 550 took 20-33 min
+# (avg 26), so 700 lands at ~34 min avg / ~42 min worst, still under the
+# internal deadline (soft 3000s - BEATPORT_DEADLINE_MARGIN 360s = 44 min).
+BEATPORT_DRAIN_BATCH_SIZE = 700
 
 # Runs per day of the hourly drain — crontab(minute=0, hour="*") = 24.
 BEATPORT_DRAIN_RUNS_PER_DAY = 24

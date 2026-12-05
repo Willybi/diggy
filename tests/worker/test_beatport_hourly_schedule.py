@@ -32,20 +32,21 @@ def _catalog_source():
 class TestBeatportHourlySchedule:
     def test_hourly_entry_present_with_expected_config(self):
         """The beat schedule carries the hourly Beatport drain: hour='*' (24/7,
-        widened from 6h-23h on 2026-10-19) and the batch_size=550 per-run cap."""
+        widened from 6h-23h on 2026-10-19) and the batch_size=700 per-run cap
+        (550 until E3 step 2, 2026-12-05)."""
         source = _celery_app_source()
         assert "enrich-catalog-beatport-hourly" in source
         # crontab runs every hour (24/7)
         assert 'crontab(minute=0, hour="*")' in source
         # per-run cap passed as a beat kwarg, via the constant shared with the
-        # monitoring flux alert (DIGGY-APP-26) — still 550.
+        # monitoring flux alert (DIGGY-APP-26) — 700 since E3 step 2.
         assert '"batch_size": BEATPORT_DRAIN_BATCH_SIZE' in source
         from workers.beatport_drain import (
             BEATPORT_DRAIN_BATCH_SIZE,
             BEATPORT_DRAIN_RUNS_PER_DAY,
         )
 
-        assert BEATPORT_DRAIN_BATCH_SIZE == 550
+        assert BEATPORT_DRAIN_BATCH_SIZE == 700
         # runs/day must mirror the hour="*" crontab asserted above
         assert BEATPORT_DRAIN_RUNS_PER_DAY == 24
         # exactly one beat entry references the task now

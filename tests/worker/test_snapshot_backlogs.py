@@ -647,7 +647,7 @@ class TestFluxBudgetAlert:
         self, monitoring_task, monkeypatch
     ):
         # DIGGY-APP-26: the budget (6000) is a PER-RUN bound; the real daily
-        # capacity is 24 × min(550, 6000) = 13200. Backlog above the budget but
+        # capacity is 24 × min(700, 6000) = 16800. Backlog above the budget but
         # below the capacity must NOT alert.
         monkeypatch.setenv("ENRICH_NIGHTLY_BUDGET_BEATPORT", "6000")
         self._add_flux_rows(monitoring_task.engine, 2)
@@ -656,7 +656,7 @@ class TestFluxBudgetAlert:
 
         bp = payload["enrich"]["beatport"]
         assert bp["flux_budget"] == 6000
-        assert bp["flux_capacity"] == 13200
+        assert bp["flux_capacity"] == 16800
         assert bp["flux_over_budget"] is False
 
     def test_small_budget_bounds_capacity(self, monitoring_task, monkeypatch):

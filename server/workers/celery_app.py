@@ -131,9 +131,9 @@ celery_app.conf.update(
         # avec le 10 req/s Deezer) et est réseau-bound (~0 CPU, le gouverneur est le
         # rate 0,66 req/s par IP), donc il coexiste sur le worker enrich -c 2 sans
         # se disputer ni le rate Deezer ni les cœurs Essentia du BPM.
-        # batch_size=550/run remplit les heures au MÊME rate scrape 0,66 req/s
-        # (~940/h, pas de risque de ban en plus). 550 est
-        # calibré pour finir SOUS le soft_time_limit=3000s même quand le taux
+        # batch_size=700/run depuis E3 (2026-12-05, 550 avant ; API v4 ~1,9 appel/
+        # titre, run de 550 = 20-33 min). La taille est
+        # calibrée pour finir SOUS le soft_time_limit=3000s même quand le taux
         # d'introuvables monte (chaque not_found coûte 3-4 req en fallback release) :
         # à 800 la majorité des runs tapaient le soft/hard limit → status error +
         # stats perdues + risque de lock orphelin sur hard-kill (constaté 2026-07-23).
