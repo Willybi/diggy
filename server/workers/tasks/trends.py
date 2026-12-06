@@ -11,13 +11,86 @@ Formula v2:
   final      = base_score * convergence * (1 + 0.5 * velocity)
 
 Rank computed per genre family and globally, over tracks with a platform link only.
+
+Source weight (C15 lot 4) — replaces the former flat "set 3.0 / else 1.0" factor.
+Module defaults, each overridable at RUNTIME by an env var (read at every run):
+  set (DJ tracklist)                 3.0  TREND_WEIGHT_SET
+  playlist deezer                    1.0  TREND_WEIGHT_DEEZER
+  playlist tidal                     1.0  TREND_WEIGHT_TIDAL
+  playlist spotify                   0.5  TREND_WEIGHT_SPOTIFY
+  playlist beatport (curation)       1.5  TREND_WEIGHT_BEATPORT
+  Beatport Top 100 (per genre)       1.0  TREND_WEIGHT_BEATPORT_TOP100
+  Beatport DJ chart (per chart)      1.5  TREND_WEIGHT_BEATPORT_DJ_CHART
+  unknown source                     1.0
+A playlist detection is keyed on radar_tracks.source (= the watched entity's
+platform). With the defaults every existing detection keeps its former weight,
+except spotify (1.0 -> 0.5, product decision).
+
+Editorial charts (C15 lot 4) — third detection branch, read from
+editorial_chart_entries (written by tasks/charts.py):
+  * top100 is a DAILY SNAPSHOT (chart_date = capture day): a title staying 20 days
+    has 20 rows. Counting each row would make the score grow with the length of
+    the stay, so a (title, genre Top 100) pair is ONE detection per trend window,
+    dated at its FIRST presence in the window (MIN(chart_date)).
+  * dj_chart is ONE publication (chart_date = publication day): one detection per
+    (title, chart), so two DJ charts = two detections.
+  Both use the playlist size weight 1/sqrt(n), n = the chart size (track_count,
+  else the number of rows of that chart on that day). The two chart kinds are two
+  DISTINCT sources ('beatport_top100' / 'beatport_dj_chart'), so they count in the
+  convergence bonus (COUNT DISTINCT source) on top of playlists and sets: an
+  intended effect, a chart presence is an independent editorial signal.
 """
 
 import logging
+import os
 
 from workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
+
+# Source weights (see module docstring): env var -> (bind param, default).
+TREND_WEIGHT_SET = 3.0
+TREND_WEIGHT_DEEZER = 1.0
+TREND_WEIGHT_TIDAL = 1.0
+TREND_WEIGHT_SPOTIFY = 0.5
+TREND_WEIGHT_BEATPORT = 1.5
+TREND_WEIGHT_BEATPORT_TOP100 = 1.0
+TREND_WEIGHT_BEATPORT_DJ_CHART = 1.5
+
+_SOURCE_WEIGHTS = {
+    "TREND_WEIGHT_SET": ("w_set", TREND_WEIGHT_SET),
+    "TREND_WEIGHT_DEEZER": ("w_deezer", TREND_WEIGHT_DEEZER),
+    "TREND_WEIGHT_TIDAL": ("w_tidal", TREND_WEIGHT_TIDAL),
+    "TREND_WEIGHT_SPOTIFY": ("w_spotify", TREND_WEIGHT_SPOTIFY),
+    "TREND_WEIGHT_BEATPORT": ("w_beatport", TREND_WEIGHT_BEATPORT),
+    "TREND_WEIGHT_BEATPORT_TOP100": ("w_top100", TREND_WEIGHT_BEATPORT_TOP100),
+    "TREND_WEIGHT_BEATPORT_DJ_CHART": ("w_djchart", TREND_WEIGHT_BEATPORT_DJ_CHART),
+}
+
+
+def _source_weight_params():
+    """Bind params of the per-source weights, env overrides read at call time.
+
+    An unparsable value falls back to the module default (logged), so a typo in
+    the .env never breaks the nightly run.
+    """
+    params = {}
+    for env_name, (param, default) in _SOURCE_WEIGHTS.items():
+        raw = os.environ.get(env_name)
+        if raw is None or raw.strip() == "":
+            params[param] = default
+            continue
+        try:
+            params[param] = float(raw)
+        except ValueError:
+            logger.warning(
+                "compute_trends: invalid %s=%r, using default %s",
+                env_name,
+                raw,
+                default,
+            )
+            params[param] = default
+    return params
 
 # A set's track_count only counts IDENTIFIED tracks (the importer drops the rest),
 # so a low count means a poorly identified set, not a short one: under 1/sqrt(n) alone,
@@ -264,6 +337,61 @@ def compute_trends(self, window_days=30):
                               >= NOW() - MAKE_INTERVAL(days => :window)
                     ) set_detections
                     GROUP BY catalog_id, entity_key, genres, release_date
+
+                    UNION ALL
+
+                    -- Editorial charts (C15 lot 4, Beatport). top100 rows are
+                    -- DAILY snapshots: one detection per (title, genre chart) in
+                    -- the window, dated at the first presence (MIN), so a long
+                    -- stay never inflates the score. dj_chart rows are one
+                    -- publication each: one detection per (title, chart). The
+                    -- chart size falls back to the chart's row count that day
+                    -- (counted BEFORE the catalog filters, so unmatched rows
+                    -- still size the chart). Same masked-row exclusion as the
+                    -- other branches.
+                    SELECT
+                        catalog_id,
+                        entity_key,
+                        source,
+                        MIN(chart_date)::timestamptz AS detected_at,
+                        false AS is_initial_detection,
+                        'chart' AS entity_type,
+                        MAX(track_count) AS track_count,
+                        genres,
+                        release_date
+                    FROM (
+                        SELECT
+                            e.catalog_id,
+                            CASE e.kind
+                                WHEN 'top100' THEN 'top100:'
+                                ELSE 'djchart:'
+                            END || e.chart_external_id AS entity_key,
+                            CASE e.kind
+                                WHEN 'top100' THEN 'beatport_top100'
+                                ELSE 'beatport_dj_chart'
+                            END AS source,
+                            e.chart_date,
+                            COALESCE(e.track_count, e.chart_rows) AS track_count,
+                            c.genres,
+                            c.release_date
+                        FROM (
+                            SELECT
+                                ece.*,
+                                COUNT(*) OVER (
+                                    PARTITION BY ece.kind, ece.chart_external_id,
+                                                 ece.chart_date
+                                ) AS chart_rows
+                            FROM editorial_chart_entries ece
+                            WHERE ece.source = 'beatport'
+                              AND ece.kind IN ('top100', 'dj_chart')
+                              AND ece.chart_date
+                                  >= (NOW() - MAKE_INTERVAL(days => :window))::date
+                        ) e
+                        JOIN catalog c ON c.id = e.catalog_id
+                        WHERE e.catalog_id IS NOT NULL
+                          AND c.hidden_reason IS NULL
+                    ) chart_detections
+                    GROUP BY catalog_id, entity_key, source, genres, release_date
                 ),
                 scores AS (
                     SELECT
@@ -273,7 +401,20 @@ def compute_trends(self, window_days=30):
                         SUM(
                             POWER(0.5, EXTRACT(EPOCH FROM (NOW() - detected_at))
                                        / 86400.0 / 14.0)
-                            * CASE WHEN entity_type = 'set' THEN 3.0 ELSE 1.0 END
+                            -- Per-source weight (module docstring), bound params
+                            -- overridable by env. Sets keep the entity_type test
+                            -- of the former flat factor; playlists are keyed on
+                            -- radar_tracks.source; unknown source = 1.0.
+                            * CASE
+                                WHEN entity_type = 'set' THEN :w_set
+                                WHEN source = 'deezer' THEN :w_deezer
+                                WHEN source = 'tidal' THEN :w_tidal
+                                WHEN source = 'spotify' THEN :w_spotify
+                                WHEN source = 'beatport' THEN :w_beatport
+                                WHEN source = 'beatport_top100' THEN :w_top100
+                                WHEN source = 'beatport_dj_chart' THEN :w_djchart
+                                ELSE 1.0
+                              END
                             * CASE
                                 WHEN entity_type = 'set' AND track_count < :set_floor
                                   THEN SQRT(track_count) / :set_floor
@@ -291,7 +432,10 @@ def compute_trends(self, window_days=30):
                             ELSE GREATEST(0.50 - 0.01 * (EXTRACT(EPOCH FROM (NOW() - release_date::timestamptz)) / 86400.0 / 365.0 - 20), 0.10)
                           END
                         AS base_score,
-                        COUNT(DISTINCT entity_key) AS detection_count
+                        COUNT(DISTINCT entity_key) AS detection_count,
+                        COUNT(DISTINCT entity_key) FILTER (
+                            WHERE entity_type = 'chart'
+                        ) AS chart_detection_count
                     FROM detections
                     GROUP BY catalog_id, genres, release_date
                 ),
@@ -314,6 +458,7 @@ def compute_trends(self, window_days=30):
                     s.catalog_id,
                     s.genres,
                     s.detection_count,
+                    s.chart_detection_count,
                     s.source_count,
                     s.base_score
                         * (1 + 0.3 * (s.source_count - 1))
@@ -336,13 +481,20 @@ def compute_trends(self, window_days=30):
                 LEFT JOIN velocity v ON v.catalog_id = s.catalog_id
                 JOIN catalog c ON c.id = s.catalog_id
             """),
-                {"window": window_days, "set_floor": SET_SIZE_FLOOR},
+                {
+                    "window": window_days,
+                    "set_floor": SET_SIZE_FLOOR,
+                    **_source_weight_params(),
+                },
             ).fetchall()
 
             if not rows:
-                clog.set_stats({"upserted": 0})
+                clog.set_stats({"upserted": 0, "chart_detections": 0})
                 return {"upserted": 0}
 
+            # Additive stat: chart detections scored this run (before the
+            # platform-link filter, i.e. what the charts branch contributed).
+            chart_detections = sum(r.chart_detection_count or 0 for r in rows)
             scored_count = len(rows)
             rows = _rows_with_platform_link(rows)
             hidden_no_link = scored_count - len(rows)
@@ -467,6 +619,7 @@ def compute_trends(self, window_days=30):
                 "upserted": len(entries),
                 "purged": purged,
                 "hidden_no_link": hidden_no_link,
+                "chart_detections": chart_detections,
             })
 
     return {

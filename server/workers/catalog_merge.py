@@ -216,6 +216,7 @@ def merge_catalog_entries(
         CatalogArtist,
         CatalogEntry,
         CollectionItem,
+        EditorialChartEntry,
         RadarTrack,
         RadarTrend,
         SetTrack,
@@ -322,6 +323,9 @@ def merge_catalog_entries(
     _repoint_simple(session, SetTrack, canonical_id, loser_id)
     _repoint_simple(session, RadarTrack, canonical_id, loser_id)
     _repoint_simple(session, ArtistActivity, canonical_id, loser_id)
+    # editorial_chart_entries (C15): plain catalog_id (not in its unique key) —
+    # without the repoint the FK SET NULL would lose the chart signal.
+    _repoint_simple(session, EditorialChartEntry, canonical_id, loser_id)
 
     # radar_trends (PK includes catalog_id): recomputed nightly — drop, no move.
     session.execute(

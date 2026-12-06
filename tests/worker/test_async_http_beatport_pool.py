@@ -289,3 +289,49 @@ def test_stop_errors_are_beatport_http_errors():
 
 def test_http_pool_no_longer_exposes_the_html_scraper():
     assert not hasattr(HttpPool, "beatport_get")
+
+
+# ── C15 — trends reserve ──────────────────────────────────────────────────────
+
+
+async def test_reserve_lowers_the_effective_cap_of_its_pool(make_pool, monkeypatch):
+    """A pool built with a reserve stops at ``cap - reserve`` (same stop type,
+    same counter); the call is refused before reaching Beatport."""
+    monkeypatch.setenv("BEATPORT_DAILY_REQUEST_CAP", "10")
+    redis = _FakeAsyncRedis(start={_today_key(): 7})
+    env = make_pool([(200, {})], redis=redis)
+    env.pool.beatport_reserve = 3  # effective cap 7
+
+    with pytest.raises(BeatportDailyCapReached):
+        await env.pool.beatport_api_get("/catalog/search/")
+
+    assert env.requests == []
+    assert redis.store[_today_key()] == 8  # same shared counter, same key
+
+
+async def test_pool_without_reserve_keeps_the_whole_cap(make_pool, monkeypatch):
+    monkeypatch.setenv("BEATPORT_DAILY_REQUEST_CAP", "10")
+    redis = _FakeAsyncRedis(start={_today_key(): 7})
+    env = make_pool([(200, {"ok": True})], redis=redis)
+
+    assert env.pool.beatport_reserve == 0
+    assert await env.pool.beatport_api_get("/catalog/search/") == {"ok": True}
+    assert len(env.requests) == 1
+
+
+def test_reserve_constructor_clamps_negative_to_zero():
+    assert HttpPool(_FakeLimiter(), beatport_reserve=-5).beatport_reserve == 0
+    assert HttpPool(_FakeLimiter(), beatport_reserve=1500).beatport_reserve == 1500
+    assert HttpPool(_FakeLimiter()).beatport_reserve == 0
+
+
+@pytest.mark.parametrize(
+    "env_value, expected",
+    [(None, 1500), ("2000", 2000), ("0", 0), ("-3", 0), ("garbage", 1500)],
+)
+def test_beatport_trends_reserve_env(monkeypatch, env_value, expected):
+    if env_value is None:
+        monkeypatch.delenv("BEATPORT_TRENDS_RESERVE", raising=False)
+    else:
+        monkeypatch.setenv("BEATPORT_TRENDS_RESERVE", env_value)
+    assert async_http.beatport_trends_reserve() == expected

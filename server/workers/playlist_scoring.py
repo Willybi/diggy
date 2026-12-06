@@ -54,6 +54,17 @@ FRESH_WINDOW_DAYS = _env_int("FRESH_WINDOW_DAYS", 30)
 RELEASE_MAX_AGE_DAYS = _env_int("RELEASE_MAX_AGE_DAYS", 60)
 # Fewer recent adds than this = an inactive playlist (ignore / low evaluation).
 MIN_ADDS = _env_int("MIN_ADDS", 5)
+# Sources WITHOUT an add date (Beatport curation playlists, C15 lot 2): a track
+# is "fresh" when released at most N days before the evaluation.
+RELEASE_WINDOW_DAYS = _env_int("RELEASE_WINDOW_DAYS", 60)
+
+# Freshness modes (``PlaylistSample.freshness_mode``):
+#  * ``added`` — Deezer/Tidal: tracks added over the last FRESH_WINDOW_DAYS,
+#    fresh when released <= RELEASE_MAX_AGE_DAYS before their add;
+#  * ``release_window`` — sources with no add date (Beatport): every track of
+#    the playlist, fresh when released <= RELEASE_WINDOW_DAYS before ``now``.
+FRESHNESS_MODE_ADDED = "added"
+FRESHNESS_MODE_RELEASE_WINDOW = "release_window"
 
 # --- relevance ---
 # Below this many catalog-matched ISRCs the relevance is unknown (None).
@@ -112,13 +123,15 @@ class SampleTrack:
 class PlaylistSample:
     """A normalised snapshot of a source playlist, input of the scoring."""
 
-    source: str  # 'deezer' | 'tidal'
+    source: str  # 'deezer' | 'tidal' | 'beatport'
     external_id: str
     title: str
     owner: str | None
     track_count: int | None
     fans: int | None
     tracks: list[SampleTrack] = field(default_factory=list)
+    # How compute_freshness reads the sample (see the FRESHNESS_MODE_* constants).
+    freshness_mode: str = FRESHNESS_MODE_ADDED
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -127,6 +140,10 @@ def _as_utc(dt: datetime) -> datetime:
 
 def compute_freshness(sample: PlaylistSample, now: datetime) -> dict:
     """Freshness signal of a playlist sample.
+
+    Dispatches on ``sample.freshness_mode``: a ``release_window`` sample (no add
+    date, e.g. Beatport) goes to :func:`_compute_release_window_freshness`; the
+    default ``added`` mode (Deezer/Tidal) is described below.
 
     Returns ``{adds_window, dated_in_window, fresh, freshness}``:
 
@@ -138,6 +155,8 @@ def compute_freshness(sample: PlaylistSample, now: datetime) -> dict:
     * ``freshness`` — ``fresh / dated_in_window`` in [0, 1], ``None`` when no
       track of the window is dated.
     """
+    if sample.freshness_mode == FRESHNESS_MODE_RELEASE_WINDOW:
+        return _compute_release_window_freshness(sample, now)
     now = _as_utc(now)
     cutoff = now - timedelta(days=FRESH_WINDOW_DAYS)
     adds_window = 0
@@ -157,6 +176,38 @@ def compute_freshness(sample: PlaylistSample, now: datetime) -> dict:
             fresh += 1
     return {
         "adds_window": adds_window,
+        "dated_in_window": dated,
+        "fresh": fresh,
+        "freshness": (fresh / dated) if dated else None,
+    }
+
+
+def _compute_release_window_freshness(sample: PlaylistSample, now: datetime) -> dict:
+    """Freshness of a sample WITHOUT add dates (``release_window`` mode).
+
+    Same keys as the ``added`` mode, so ``decide`` / ``is_low_evaluation`` read
+    it unchanged:
+
+    * ``adds_window`` — every track of the playlist (its current content: a
+      source with no add date cannot tell a recent add from an old one);
+    * ``dated_in_window`` — those carrying a ``release_date``;
+    * ``fresh`` — dated ones released at most ``RELEASE_WINDOW_DAYS`` before
+      ``now`` (a future release — pre-order — is fresh);
+    * ``freshness`` — ``fresh / dated_in_window``, ``None`` when none is dated.
+
+    A past month's "Best New …" or an "Essentials" playlist thus reads stale.
+    """
+    today = _as_utc(now).date()
+    dated = 0
+    fresh = 0
+    for t in sample.tracks:
+        if t.release_date is None:
+            continue
+        dated += 1
+        if (today - t.release_date).days <= RELEASE_WINDOW_DAYS:
+            fresh += 1
+    return {
+        "adds_window": len(sample.tracks),
         "dated_in_window": dated,
         "fresh": fresh,
         "freshness": (fresh / dated) if dated else None,
@@ -306,7 +357,13 @@ def should_retire(streak: int | None) -> bool:
 
 
 def load_genre_profile(session, *, now: datetime | None = None) -> set[str]:
-    """Diggy's genre profile, deduced from the data (no fixed list).
+    """Diggy's genre profile, deduced from the data (no fixed list): the genre
+    names of :func:`load_genre_weights`."""
+    return set(load_genre_weights(session, now=now))
+
+
+def load_genre_weights(session, *, now: datetime | None = None) -> dict[str, int]:
+    """Diggy's genre profile with each genre's weight (``{genre: weight}``).
 
     Source tracks = (a) every track in ANY user's library (``user_tracks``) ∪
     (b) every track of a ROOT (``parent_set_id IS NULL``), reliable
@@ -319,7 +376,8 @@ def load_genre_profile(session, *, now: datetime | None = None) -> set[str]:
     tracks carrying it; a genre is kept when its weight is at least
     ``PROFILE_MIN_SHARE`` of the sum of all genre weights. Counting is done in
     Python so it stays dialect-neutral (``StringArray`` is TEXT[] on PG, JSON on
-    SQLite).
+    SQLite). The weights let a caller rank the profile (C15 lot 2: the Beatport
+    genres read first are the heaviest ones).
     """
     from models import CatalogEntry, DJSet, SetTrack, UserTrack
     from sqlalchemy import func, select, union
@@ -356,8 +414,8 @@ def load_genre_profile(session, *, now: datetime | None = None) -> set[str]:
 
     total = sum(weights.values())
     if not total:
-        return set()
-    return {g for g, w in weights.items() if w / total >= PROFILE_MIN_SHARE}
+        return {}
+    return {g: w for g, w in weights.items() if w / total >= PROFILE_MIN_SHARE}
 
 
 def load_catalog_genres_by_isrc(session, isrcs) -> dict[str, list[str]]:

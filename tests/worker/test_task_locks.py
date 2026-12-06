@@ -295,6 +295,28 @@ class TestCrawlSinglePlaylistQuota:
         }
         lock.release.assert_called_once()
 
+    def test_beatport_unavailable_returns_skip_without_raising(
+        self, radar_mod, fake_redis, fake_self, monkeypatch
+    ):
+        """C15 twin of the Deezer quota skip: a Beatport stop is transient."""
+        from workers.source_clients import BeatportUnavailableError
+
+        lock = self._held_lock(fake_redis)
+
+        def boom(self, playlist_id):
+            raise BeatportUnavailableError("bp-42", "daily_cap")
+
+        monkeypatch.setattr(radar_mod, "_crawl_single_playlist_inner", boom)
+
+        result = radar_mod.crawl_single_playlist(fake_self, 7)
+
+        assert result == {
+            "skipped": True,
+            "playlist_id": 7,
+            "reason": "beatport_unavailable",
+        }
+        lock.release.assert_called_once()
+
     def test_other_error_still_propagates(
         self, radar_mod, fake_redis, fake_self, monkeypatch
     ):

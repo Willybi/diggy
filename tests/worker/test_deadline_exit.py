@@ -254,7 +254,7 @@ def run_env(monkeypatch):
     monkeypatch.setitem(
         sys.modules,
         "workers.async_http",
-        MagicMock(HttpPool=MagicMock(side_effect=lambda limiter: _FakeAsyncPool())),
+        MagicMock(HttpPool=MagicMock(side_effect=lambda limiter, **kw: _FakeAsyncPool())),
     )
     monkeypatch.setitem(sys.modules, "workers.rate_limiter", MagicMock())
     # crawl_mod exposed so the E3 L3 degraded tests can plug the REAL pure
@@ -696,7 +696,7 @@ def artists_env(monkeypatch):
     monkeypatch.setitem(
         sys.modules,
         "workers.async_http",
-        MagicMock(HttpPool=MagicMock(side_effect=lambda limiter: pool)),
+        MagicMock(HttpPool=MagicMock(side_effect=lambda limiter, **kw: pool)),
     )
     monkeypatch.setitem(sys.modules, "workers.rate_limiter", MagicMock())
     monkeypatch.setitem(sys.modules, "workers.deezer_enrich", MagicMock())

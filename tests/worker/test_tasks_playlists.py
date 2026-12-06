@@ -689,3 +689,450 @@ def test_release_date_type_sanity():
     # Guard the helper: samples carry real dates (date, not datetime).
     s = _sample("deezer", "1", "candidate")
     assert isinstance(s.tracks[0].release_date, date)
+
+
+# ── Beatport curation pass (C15 lot 2) ───────────────────────────────────────
+
+# Stats keys of a run BEFORE lot 2: a run with the switch OFF must carry exactly
+# these plus the additive ``beatport_enabled``.
+_PRE_LOT2_STATS_KEYS = {
+    "enumerated_deezer", "enumerated_tidal", "evaluated", "candidates_new",
+    "candidates_updated", "auto_created", "would_auto", "auto_reevaluated",
+    "retired", "skipped_gone", "deezer_quota_stop", "tidal_unavailable",
+    "errors", "deadline_hit", "deezer_cursor_start", "deezer_cursor_end",
+    "auto_follow_enabled",
+}
+
+
+def _bp_sample(external_id, kind):
+    """Beatport sample (release-window freshness, no add date). kind: "auto"
+    (released 5 days ago, techno), "candidate" (recent, 5/12 techno), "stale"
+    (released 200 days ago: a past month's playlist)."""
+    from workers.playlist_scoring import (
+        FRESHNESS_MODE_RELEASE_WINDOW,
+        PlaylistSample,
+        SampleTrack,
+    )
+
+    days = 200 if kind == "stale" else 5
+    tag = "CAND" if kind == "candidate" else "ISRC"
+    tracks = [
+        SampleTrack(
+            isrc=f"BP{external_id}{tag}{i:02d}",
+            added_at=None,
+            release_date=NOW.date() - timedelta(days=days),
+        )
+        for i in range(12)
+    ]
+    return PlaylistSample(
+        source="beatport", external_id=str(external_id), title=f"BP {external_id}",
+        owner="Beatport", track_count=12, fans=None, tracks=tracks,
+        freshness_mode=FRESHNESS_MODE_RELEASE_WINDOW,
+    )
+
+
+class _BpNet(_Net):
+    """``_Net`` + a stubbed Beatport layer (genres, enumeration, evaluation).
+    ``forbid_beatport`` turns every Beatport entry point (stubs AND the real
+    HTTP bridge) into a failing assertion."""
+
+    def __init__(self, beatport=None, genres=((5, "Techno"),), genre_error=None,
+                 forbid_beatport=False, **kw):
+        super().__init__(**kw)
+        self.beatport = dict(beatport or {})
+        self.genres = list(genres)
+        self.genre_error = genre_error
+        self.forbid_beatport = forbid_beatport
+        self.beatport_calls = []
+        self.skipped_stale = 0
+
+    def _bp_resolve(self, external_id):
+        self.evaluated.append(("beatport", external_id))
+        value = self.beatport[external_id]
+        if isinstance(value, BaseException):
+            raise value
+        return _bp_sample(external_id, value)
+
+    def install(self, monkeypatch):
+        super().install(monkeypatch)
+        from workers import beatport_curation as bc
+        from workers import playlist_discovery as pd
+        from workers import playlist_scoring as ps
+
+        def _forbidden(*a, **k):
+            raise AssertionError("Beatport called while the switch is off")
+
+        if self.forbid_beatport:
+            for mod, name in ((bc, "relevant_beatport_genres"),
+                              (bc, "run_beatport"), (bc, "load_beatport_genres"),
+                              (pd, "enumerate_beatport_candidates"),
+                              (pd, "evaluate_beatport_playlist")):
+                monkeypatch.setattr(mod, name, _forbidden)
+            return
+
+        def _genres(session, redis_client=None):
+            self.beatport_calls.append("genres")
+            if self.genre_error is not None:
+                raise self.genre_error
+            return self.genres
+
+        def _enumerate(genre_ids, now=None):
+            self.beatport_calls.append(("enumerate", list(genre_ids)))
+            return list(self.beatport), self.skipped_stale
+
+        monkeypatch.setattr(bc, "relevant_beatport_genres", _genres)
+        monkeypatch.setattr(pd, "enumerate_beatport_candidates", _enumerate)
+        monkeypatch.setattr(pd, "evaluate_beatport_playlist", self._bp_resolve)
+        # Beatport ISRCs follow the _Net convention (ISRC → techno, CAND → 5
+        # techno / 7 jazz).
+        base = ps.load_catalog_genres_by_isrc
+
+        def _genres_by_isrc(session, isrcs):
+            out = base(session, isrcs)
+            for i in isrcs:
+                if i.startswith("BP"):
+                    out[i.upper()] = (
+                        ["techno"] if "ISRC" in i or int(i[-2:]) < 5 else ["jazz"]
+                    )
+            return out
+
+        monkeypatch.setattr(ps, "load_catalog_genres_by_isrc", _genres_by_isrc)
+
+
+def _run_bp(pl_task, session, monkeypatch, net, *, enabled=True, max_eval=200,
+            auto_follow=False, clock=None, deadline=float("inf"),
+            time_slice=900, redis_client=None):
+    net.install(monkeypatch)
+    if clock is not None:
+        monkeypatch.setattr(pl_task, "time", clock)
+    stats = pl_task._new_stats(auto_follow, enabled)
+    pl_task._discover(
+        session, stats, deadline=deadline, auto_follow=auto_follow, max_auto=10,
+        now=NOW, beatport_enabled=enabled, beatport_max_eval=max_eval,
+        beatport_time_slice=time_slice, redis_client=redis_client,
+    )
+    return stats
+
+
+class TestBeatportSwitch:
+    def test_env_parsing(self, pl_task, monkeypatch):
+        monkeypatch.delenv("PLAYLIST_DISCOVERY_BEATPORT_ENABLED", raising=False)
+        assert pl_task._beatport_enabled() is False
+        for raw in ("", "0", "false", "no", "garbage", "2"):
+            monkeypatch.setenv("PLAYLIST_DISCOVERY_BEATPORT_ENABLED", raw)
+            assert pl_task._beatport_enabled() is False, raw
+        for raw in ("1", "true", " YES ", "on"):
+            monkeypatch.setenv("PLAYLIST_DISCOVERY_BEATPORT_ENABLED", raw)
+            assert pl_task._beatport_enabled() is True, raw
+
+    def test_max_eval_env(self, pl_task, monkeypatch):
+        monkeypatch.delenv("PLAYLIST_DISCOVERY_BEATPORT_MAX_EVAL", raising=False)
+        assert pl_task._beatport_max_eval() == 200
+        monkeypatch.setenv("PLAYLIST_DISCOVERY_BEATPORT_MAX_EVAL", "7")
+        assert pl_task._beatport_max_eval() == 7
+        monkeypatch.setenv("PLAYLIST_DISCOVERY_BEATPORT_MAX_EVAL", "x")
+        assert pl_task._beatport_max_eval() == 200
+
+    def test_off_zero_call_and_run_unchanged(self, pl_task, sync_session,
+                                             monkeypatch):
+        _add_entity(sync_session, "bp-auto", origin="auto", source="beatport",
+                    signals={"low_streak": 3})
+        net = _BpNet(deezer={"1": "candidate"}, tidal={"t1": "candidate"},
+                     beatport={"bp1": "auto"}, forbid_beatport=True)
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net, enabled=False,
+                        auto_follow=True)
+
+        assert set(stats) == _PRE_LOT2_STATS_KEYS | {"beatport_enabled"}
+        assert stats["beatport_enabled"] is False
+        assert stats["errors"] == 0 and stats["evaluated"] == 2
+        assert not [e for e in net.evaluated if e[0] == "beatport"]
+        assert set(_candidates(sync_session)) == {("deezer", "1"), ("tidal", "t1")}
+        # The auto Beatport row is neither re-evaluated nor retired.
+        entity = _entities(sync_session)["bp-auto"]
+        assert entity.watched is True and entity.signals == {"low_streak": 3}
+        assert stats["auto_reevaluated"] == 0
+
+    def test_off_keeps_deezer_on_run_deadline(self, pl_task, sync_session,
+                                              monkeypatch):
+        """Switch off: a slice is ignored — clock 100 is past ``1000 - 950``
+        but under the run deadline, so Deezer runs to the end, no new key."""
+        net = _BpNet(deezer={"1": "candidate", "2": "candidate"},
+                     forbid_beatport=True)
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net, enabled=False,
+                        clock=_Clock(ok=1), deadline=1000.0, time_slice=950)
+        assert _deezer_order(net) == ["1", "2"]
+        assert stats["deadline_hit"] is False
+        assert stats["deezer_cursor_end"] == 0
+        assert set(stats) == _PRE_LOT2_STATS_KEYS | {"beatport_enabled"}
+
+    def test_off_stats_identical_to_pre_lot2_call_shape(
+        self, pl_task, sync_session, monkeypatch
+    ):
+        """The pre-lot-2 call shape (no beatport kwargs) gives the pre-lot-2
+        stats plus the additive key only, and never touches Beatport."""
+        net = _BpNet(deezer={"1": "candidate", "2": "low"}, forbid_beatport=True)
+        stats = _run(pl_task, sync_session, monkeypatch, net)
+        assert stats.pop("beatport_enabled") is False
+        assert set(stats) == _PRE_LOT2_STATS_KEYS
+
+    def test_run_body_reads_switch(self, pl_task, monkeypatch):
+        captured = {}
+        crawl_mod = MagicMock()
+        from workers import crawl_logger
+
+        crawl_mod.silent_failure_reason = crawl_logger.silent_failure_reason
+        monkeypatch.setitem(sys.modules, "workers.crawl_logger", crawl_mod)
+        monkeypatch.setitem(sys.modules, "workers.db", MagicMock())
+        monkeypatch.setattr("sqlalchemy.orm.Session", MagicMock())
+
+        def _fake_discover(session, stats, **kw):
+            captured.update(kw)
+            captured["stats"] = dict(stats)
+            return stats
+
+        monkeypatch.setattr(pl_task, "_discover", _fake_discover)
+        task_self = MagicMock()
+        task_self.request.id = "t"
+
+        monkeypatch.delenv("PLAYLIST_DISCOVERY_BEATPORT_ENABLED", raising=False)
+        pl_task._run_discover_playlists(task_self)
+        assert captured["beatport_enabled"] is False
+        assert "evaluated_beatport" not in captured["stats"]
+
+        monkeypatch.setenv("PLAYLIST_DISCOVERY_BEATPORT_ENABLED", "1")
+        monkeypatch.setenv("PLAYLIST_DISCOVERY_BEATPORT_MAX_EVAL", "12")
+        pl_task._run_discover_playlists(task_self)
+        assert captured["beatport_enabled"] is True
+        assert captured["beatport_max_eval"] == 12
+        assert captured["stats"]["evaluated_beatport"] == 0
+
+
+class TestBeatportPass:
+    def test_candidates_after_tidal_and_deezer(self, pl_task, sync_session,
+                                               monkeypatch):
+        net = _BpNet(deezer={"1": "candidate"}, tidal={"t1": "candidate"},
+                     beatport={"b2": "candidate", "b1": "stale"},
+                     genres=[(5, "Techno"), (6, "House")])
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net)
+
+        assert [e[0] for e in net.evaluated] == ["tidal", "deezer", "beatport",
+                                                 "beatport"]
+        assert net.beatport_calls == ["genres", ("enumerate", [5, 6])]
+        cands = _candidates(sync_session)
+        assert set(cands) == {("deezer", "1"), ("tidal", "t1"), ("beatport", "b2")}
+        assert cands[("beatport", "b2")].signals["decision"] == "candidate"
+        assert stats["beatport_enabled"] is True
+        assert stats["enumerated_beatport"] == 2
+        assert stats["evaluated_beatport"] == 2
+        assert stats["beatport_stop"] is False
+        assert stats["evaluated"] == 4 and stats["errors"] == 0
+
+    def test_auto_follow_creates_beatport_entity(self, pl_task, sync_session,
+                                                 monkeypatch):
+        net = _BpNet(beatport={"b1": "auto"})
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net, auto_follow=True)
+        entity = _entities(sync_session)["b1"]
+        assert entity.source == "beatport" and entity.origin == "auto"
+        assert stats["auto_created"] == 1
+
+    def test_known_ids_skipped(self, pl_task, sync_session, monkeypatch):
+        from models import PlaylistCandidate
+
+        sync_session.add(PlaylistCandidate(source="beatport", external_id="b1",
+                                           state="dismissed"))
+        sync_session.add(PlaylistCandidate(source="beatport", external_id="b2",
+                                           state="accepted"))
+        sync_session.commit()
+        # Watched under another source: the source-agnostic "*" key skips it.
+        _add_entity(sync_session, "b3", origin="manual", source="deezer")
+        net = _BpNet(beatport={"b1": "auto", "b2": "auto", "b3": "auto",
+                               "b4": "candidate"})
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net)
+
+        assert [e for e in net.evaluated if e[0] == "beatport"] == [
+            ("beatport", "b4")
+        ]
+        assert stats["evaluated_beatport"] == 1
+
+    def test_eval_cap(self, pl_task, sync_session, monkeypatch):
+        net = _BpNet(beatport={f"b{i}": "candidate" for i in range(5)})
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net, max_eval=2)
+        assert [e[1] for e in net.evaluated] == ["b0", "b1"]
+        assert stats["evaluated_beatport"] == 2
+        assert stats["enumerated_beatport"] == 5
+
+    def test_zero_cap_skips_enumeration(self, pl_task, sync_session, monkeypatch):
+        net = _BpNet(beatport={"b0": "candidate"})
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net, max_eval=0)
+        assert net.beatport_calls == []
+        assert stats["enumerated_beatport"] == 0
+
+    def test_stop_error_stops_beatport_only(self, pl_task, sync_session,
+                                            monkeypatch):
+        from workers.source_clients import BeatportUnavailableError
+
+        net = _BpNet(deezer={"1": "candidate"}, tidal={"t1": "candidate"},
+                     beatport={"b1": "candidate",
+                               "b2": BeatportUnavailableError("b2", "daily_cap"),
+                               "b3": "candidate"})
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net)
+
+        assert stats["beatport_stop"] is True
+        assert stats["errors"] == 0
+        assert ("beatport", "b3") not in net.evaluated
+        assert set(_candidates(sync_session)) == {
+            ("deezer", "1"), ("tidal", "t1"), ("beatport", "b1")
+        }
+        assert stats["deezer_quota_stop"] is False
+
+    def test_stop_at_enumeration(self, pl_task, sync_session, monkeypatch):
+        from workers.async_http import BeatportRateLimited
+
+        net = _BpNet(deezer={"1": "candidate"}, beatport={"b1": "candidate"},
+                     genre_error=BeatportRateLimited(429, "/catalog/genres/"))
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net)
+        assert stats["beatport_stop"] is True
+        assert stats["errors"] == 0
+        assert stats["enumerated_beatport"] == 0
+        assert set(_candidates(sync_session)) == {("deezer", "1")}
+
+    def test_enumeration_failure_is_an_error(self, pl_task, sync_session,
+                                             monkeypatch):
+        net = _BpNet(beatport={"b1": "candidate"},
+                     genre_error=RuntimeError("boom"))
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net)
+        assert stats["errors"] == 1 and stats["beatport_stop"] is False
+
+    def test_gone_playlist_skipped(self, pl_task, sync_session, monkeypatch):
+        from workers.source_clients import PlaylistGoneError
+
+        net = _BpNet(beatport={"b1": PlaylistGoneError("beatport", "b1"),
+                               "b2": "candidate"})
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net)
+        assert stats["skipped_gone"] == 1
+        assert ("beatport", "b2") in _candidates(sync_session)
+
+    def test_no_slice_deadline_in_deezer_never_reaches_beatport(
+        self, pl_task, sync_session, monkeypatch
+    ):
+        """Slice <= 0: the pre-correctif behaviour (Deezer may eat the run)."""
+        net = _BpNet(deezer={"1": "candidate", "2": "candidate"},
+                     beatport={"b1": "candidate"})
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net,
+                        clock=_Clock(ok=1), deadline=50.0, time_slice=0)
+        assert stats["deadline_hit"] is True
+        assert stats["deezer_sliced"] is False
+        assert net.beatport_calls == []
+        assert stats["evaluated_beatport"] == 0
+
+    def test_slice_stops_deezer_then_runs_beatport(self, pl_task, sync_session,
+                                                   monkeypatch):
+        """Clock 0 then 100: under the run deadline (1000) but past the Deezer
+        one (1000 - 950 = 50) → Deezer stops at its 2nd playlist, cursor saved,
+        Beatport runs."""
+        redis = _FakeRedis()
+        net = _BpNet(deezer={"1": "candidate", "2": "candidate", "3": "candidate"},
+                     beatport={"b1": "candidate"})
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net,
+                        clock=_Clock(ok=1), deadline=1000.0, time_slice=950,
+                        redis_client=redis)
+        assert stats["deezer_sliced"] is True
+        assert stats["deadline_hit"] is False
+        assert _deezer_order(net) == ["1"]
+        assert stats["deezer_cursor_end"] == 1
+        assert redis.store[pl_task.DEEZER_CURSOR_KEY] == "1"
+        assert ("beatport", "b1") in net.evaluated
+        assert set(_candidates(sync_session)) == {("deezer", "1"), ("beatport", "b1")}
+
+    def test_slice_not_reached_deezer_completes(self, pl_task, sync_session,
+                                                monkeypatch):
+        net = _BpNet(deezer={"1": "candidate", "2": "candidate"},
+                     beatport={"b1": "candidate"})
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net,
+                        clock=_Clock(ok=100), deadline=1000.0, time_slice=900)
+        assert stats["deezer_sliced"] is False
+        assert stats["deezer_cursor_end"] == 0
+        assert _deezer_order(net) == ["1", "2"]
+
+    def test_global_deadline_inside_beatport_still_applies(
+        self, pl_task, sync_session, monkeypatch
+    ):
+        net = _BpNet(deezer={"1": "candidate"},
+                     beatport={"b1": "candidate", "b2": "candidate"})
+        # 2 clock reads OK (Deezer "1", Beatport "b1"), then past everything.
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net,
+                        clock=_Clock(ok=2), deadline=50.0, time_slice=10)
+        assert stats["deadline_hit"] is True
+        assert [e for e in net.evaluated if e[0] == "beatport"] == [
+            ("beatport", "b1")
+        ]
+
+    def test_skipped_stale_reported(self, pl_task, sync_session, monkeypatch):
+        net = _BpNet(beatport={"b1": "candidate"})
+        net.skipped_stale = 7
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net)
+        assert stats["skipped_stale_beatport"] == 7
+
+
+class TestBeatportReevaluation:
+    def test_auto_beatport_retired_when_switch_on(self, pl_task, sync_session,
+                                                  monkeypatch):
+        # Re-evaluated even though it is no longer listed (enumeration empty).
+        _add_entity(sync_session, "bp-old", origin="auto", source="beatport",
+                    signals={"low_streak": 3})
+        net = _BpNet(beatport={"bp-old": "stale"})
+        net.install(monkeypatch)
+        from workers import playlist_discovery as pd
+
+        monkeypatch.setattr(
+            pd, "enumerate_beatport_candidates", lambda ids, now=None: ([], 0)
+        )
+        stats = pl_task._new_stats(True, True)
+        pl_task._discover(
+            sync_session, stats, deadline=float("inf"), auto_follow=True,
+            max_auto=10, now=NOW, beatport_enabled=True, beatport_max_eval=200,
+        )
+
+        entity = _entities(sync_session)["bp-old"]
+        assert entity.watched is False
+        assert entity.signals["low_streak"] == 4
+        assert "retired_at" in entity.signals
+        assert stats["retired"] == 1 and stats["auto_reevaluated"] == 1
+        assert stats["evaluated_beatport"] == 1
+
+    def test_fresh_auto_beatport_streak_reset(self, pl_task, sync_session,
+                                              monkeypatch):
+        _add_entity(sync_session, "bp-ok", origin="auto", source="beatport",
+                    signals={"low_streak": 2})
+        net = _BpNet(beatport={"bp-ok": "auto"})
+        _run_bp(pl_task, sync_session, monkeypatch, net, auto_follow=True)
+        entity = _entities(sync_session)["bp-ok"]
+        assert entity.watched is True and entity.signals["low_streak"] == 0
+
+    def test_manual_beatport_never_read(self, pl_task, sync_session, monkeypatch):
+        _add_entity(sync_session, "bp-man", origin="manual", source="beatport",
+                    signals={"low_streak": 9})
+        net = _BpNet(beatport={})
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net, auto_follow=True)
+        entity = _entities(sync_session)["bp-man"]
+        assert entity.watched is True and entity.signals == {"low_streak": 9}
+        assert ("beatport", "bp-man") not in net.evaluated
+        assert stats["retired"] == 0
+
+    def test_stop_during_reevaluation_stops_beatport_work(
+        self, pl_task, sync_session, monkeypatch
+    ):
+        from workers.source_clients import BeatportUnavailableError
+
+        _add_entity(sync_session, "bp-a", origin="auto", source="beatport")
+        _add_entity(sync_session, "bp-b", origin="auto", source="beatport")
+        net = _BpNet(deezer={"1": "candidate"},
+                     beatport={"bp-a": BeatportUnavailableError("bp-a", "rate_limited"),
+                               "bp-b": "auto", "new": "candidate"})
+        stats = _run_bp(pl_task, sync_session, monkeypatch, net)
+        assert stats["beatport_stop"] is True
+        assert [e for e in net.evaluated if e[0] == "beatport"] == [
+            ("beatport", "bp-a")
+        ]
+        assert net.beatport_calls == []  # discovery pass skipped
+        assert ("deezer", "1") in _candidates(sync_session)

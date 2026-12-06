@@ -207,6 +207,29 @@ describe('WatchlistView', () => {
     expect(second.find('.pl-creator').exists()).toBe(false)
   })
 
+  it('renders a beatport row with its glyph and no external link', async () => {
+    listResponse = {
+      total: 1,
+      items: [
+        {
+          ...makeItems()[0],
+          id: 9,
+          title: 'Best New Dubstep: December 2026',
+          source: 'beatport',
+          owner: 'Beatport',
+          external_id: '777',
+        },
+      ],
+    }
+    const wrapper = await mountView()
+    const row = wrapper.find('.pl-row:not(.pl-row--skel)')
+    expect(row.text()).toContain('Best New Dubstep: December 2026')
+    const glyph = row.find('.plink--glyph')
+    expect(glyph.exists()).toBe(true)
+    expect(glyph.attributes('aria-label')).toBe('Détecté sur Beatport')
+    expect(row.html()).not.toContain('beatport.com')
+  })
+
   it('renders a row-wide NavCover link to the playlist on every row', async () => {
     // L3: rows are real navigation links now (NavCover, not a JS row click) so
     // ctrl/middle-click open the playlist in a new tab. Each row's cover link

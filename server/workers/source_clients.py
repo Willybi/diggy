@@ -1,11 +1,12 @@
 """
-Source-agnostic playlist fetch clients for Deezer, TIDAL, and Spotify.
+Source-agnostic playlist fetch clients for Deezer, TIDAL, Spotify and Beatport.
 Used by crawl tasks to fetch playlist metadata and tracks.
 """
 
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -36,6 +37,10 @@ class SourceTrack:
     artist: str | None = None
     isrc: str | None = None
     duration_ms: int | None = None
+    # C15: the source's raw track payload, when the crawl can write it straight
+    # to the catalog (Beatport curation tracks carry id/bpm/key/isrc/genre).
+    # None for every other source.
+    raw: dict | None = None
 
 
 class PlaylistGoneError(Exception):
@@ -58,6 +63,20 @@ class DeezerQuotaError(Exception):
     def __init__(self, external_id: str):
         self.external_id = external_id
         super().__init__(f"Deezer quota exceeded for {external_id}")
+
+
+class BeatportUnavailableError(Exception):
+    """Raised when a Beatport run-wide stop condition blocks a playlist crawl.
+
+    Twin of :class:`DeezerQuotaError`: the daily call cap is spent, Beatport
+    answered 429, or no token can be had (``BeatportStopError``). Transient,
+    never a cleanup trigger — the playlist is retried at the next beat.
+    """
+
+    def __init__(self, external_id: str, reason: str):
+        self.external_id = external_id
+        self.reason = reason
+        super().__init__(f"Beatport unavailable ({reason}) for {external_id}")
 
 
 # ──────────────────────────────────────────────────────────────
@@ -583,6 +602,110 @@ def spotify_has_changed(external_id: str, last_crawled_at) -> bool:
 
 
 # ──────────────────────────────────────────────────────────────
+# Beatport (editorial curation playlists, C15)
+# ──────────────────────────────────────────────────────────────
+
+BEATPORT_DEFAULT_OWNER = "Beatport"
+
+
+def _beatport_call(external_id: str, coro_factory):
+    """Run a curation read, translating the API errors for the crawl.
+
+    A 404 is the API confirming the playlist is gone → ``PlaylistGoneError``
+    (the ONLY destructive-cleanup trigger). A run-wide stop (cap, 429, no
+    token) → ``BeatportUnavailableError`` (transient skip). Any other failure
+    propagates unchanged.
+    """
+    from workers.async_http import BeatportHTTPError, BeatportStopError
+    from workers.beatport_curation import run_beatport
+
+    try:
+        return run_beatport(coro_factory)
+    except BeatportStopError as e:
+        # Before BeatportHTTPError: the stop errors are its subclasses.
+        raise BeatportUnavailableError(external_id, e.reason) from e
+    except BeatportHTTPError as e:
+        if e.status_code == 404:
+            raise PlaylistGoneError("beatport", external_id) from e
+        raise
+
+
+_BEATPORT_IMAGE_SIZE_RE = re.compile(r"/image_size/\d+x\d+/")
+
+
+def _beatport_image_url(meta: dict) -> str | None:
+    """Cover URL of a curation playlist payload.
+
+    ``image.uri`` (else the ``dynamic_uri`` template sized like the catalog
+    covers) when present; otherwise the first non-empty ``release_images`` entry
+    (the real API v4 shape: a list of URL strings — a dict carrying ``uri`` is
+    tolerated), resized to 500x500 through its ``/image_size/<W>x<H>/`` segment
+    (kept as-is when the segment is absent).
+    """
+    image = meta.get("image")
+    if isinstance(image, dict):
+        if image.get("uri"):
+            return image["uri"]
+        dynamic = image.get("dynamic_uri")
+        if dynamic:
+            return dynamic.replace("{w}", "500").replace("{h}", "500")
+    for entry in meta.get("release_images") or []:
+        url = entry.get("uri") if isinstance(entry, dict) else entry
+        if isinstance(url, str) and url.strip():
+            return _BEATPORT_IMAGE_SIZE_RE.sub("/image_size/500x500/", url.strip(), count=1)
+    return None
+
+
+def _beatport_owner(meta: dict) -> str:
+    person = meta.get("person") or meta.get("owner")
+    if isinstance(person, dict):
+        name = person.get("name") or person.get("username")
+        if name:
+            return name
+    return BEATPORT_DEFAULT_OWNER
+
+
+def fetch_beatport_meta(external_id: str) -> PlaylistMeta:
+    from workers.beatport_curation import fetch_curation_playlist_meta
+
+    meta = _beatport_call(
+        external_id, lambda pool: fetch_curation_playlist_meta(pool, external_id)
+    )
+    track_count = meta.get("track_count")
+    if track_count is None:
+        track_count = meta.get("tracks_count")
+    return PlaylistMeta(
+        title=meta.get("name") or meta.get("title"),
+        track_count=track_count,
+        owner=_beatport_owner(meta),
+        description=meta.get("description") or None,
+        cover_url=_beatport_image_url(meta),
+    )
+
+
+def fetch_beatport_tracks(external_id: str) -> list[SourceTrack]:
+    from workers.beatport_curation import (
+        fetch_curation_playlist_tracks,
+        track_to_source_track,
+    )
+
+    # Any page failure raises: a partial tracklist must never be returned as
+    # complete (it would mark the unread tracks removed).
+    raws = _beatport_call(
+        external_id, lambda pool: fetch_curation_playlist_tracks(pool, external_id)
+    )
+    return [track_to_source_track(raw) for raw in raws]
+
+
+def beatport_has_changed(external_id: str, last_crawled_at) -> bool:
+    """No reliable last-modified signal on a curation playlist: always crawl.
+
+    crawl_radar's adaptive cadence (C6.e) already bounds how often it runs.
+    """
+    return True
+
+
+# ──────────────────────────────────────────────────────────────
 # Dispatcher
 # ──────────────────────────────────────────────────────────────
 
@@ -590,6 +713,7 @@ _FETCHERS = {
     "deezer": (fetch_deezer_meta, fetch_deezer_tracks, deezer_has_changed),
     "tidal": (fetch_tidal_meta, fetch_tidal_tracks, tidal_has_changed),
     "spotify": (fetch_spotify_meta, fetch_spotify_tracks, spotify_has_changed),
+    "beatport": (fetch_beatport_meta, fetch_beatport_tracks, beatport_has_changed),
 }
 
 

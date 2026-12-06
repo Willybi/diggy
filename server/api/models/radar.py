@@ -3,6 +3,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     Column,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -86,6 +87,52 @@ class PlaylistCandidate(Base):
             "source", "external_id", name="uq_playlist_candidate_source_external"
         ),
         Index("ix_playlist_candidates_state", "state"),
+    )
+
+
+class EditorialChartEntry(Base):
+    """One title of an editorial chart captured from a platform (C15, lot 3).
+
+    Daily snapshots of the Beatport Top 100 per genre (``kind='top100'``,
+    ``chart_external_id`` = genre id, ``chart_date`` = UTC capture day) and of
+    the charts published by DJs (``kind='dj_chart'``, ``chart_external_id`` =
+    chart id, ``chart_date`` = publication day). Written by the
+    ``ingest_beatport_charts`` task, read only by the trend computation.
+    ``kind`` is an application label (plain String, no PG enum). ``catalog_id``
+    is repointed by ``catalog_merge`` (SET NULL alone would lose the signal).
+    """
+
+    __tablename__ = "editorial_chart_entries"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    # 'beatport' (plain String, no PG enum)
+    source = Column(String(20), nullable=False)
+    # Application values: 'top100' | 'dj_chart'
+    kind = Column(String(20), nullable=False)
+    chart_external_id = Column(String(64), nullable=False)
+    chart_title = Column(String(255), nullable=True)
+    genre_name = Column(String(100), nullable=True)
+    chart_date = Column(Date, nullable=False)
+    position = Column(Integer, nullable=True)
+    external_track_id = Column(String(64), nullable=False)
+    isrc = Column(String(20), nullable=True)
+    catalog_id = Column(
+        Integer, ForeignKey("catalog.id", ondelete="SET NULL"), nullable=True
+    )
+    track_count = Column(Integer, nullable=True)
+    captured_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "source",
+            "kind",
+            "chart_external_id",
+            "chart_date",
+            "external_track_id",
+            name="uq_editorial_chart_entry",
+        ),
+        Index("ix_editorial_chart_entries_chart_date", "chart_date"),
+        Index("ix_editorial_chart_entries_catalog", "catalog_id"),
     )
 
 

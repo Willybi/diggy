@@ -514,7 +514,7 @@ def _run_enrich_catalog_beatport(task, batch_size: int, *, genre_only: bool = Fa
 
                 from datetime import datetime, timezone
 
-                from workers.async_http import HttpPool
+                from workers.async_http import HttpPool, beatport_trends_reserve
                 from workers.enrichment import (
                     enrich_beatport_batch,
                     select_enrich_candidates,
@@ -523,7 +523,12 @@ def _run_enrich_catalog_beatport(task, batch_size: int, *, genre_only: bool = Fa
 
                 limiter = RateLimiter()
 
-                async with HttpPool(limiter) as pool:
+                # C15 — the drain stops at `cap - BEATPORT_TRENDS_RESERVE`, so
+                # the editorial trend reads keep budget the same day. Reaching
+                # it is the usual daily_cap stop (no _mark_searched).
+                async with HttpPool(
+                    limiter, beatport_reserve=beatport_trends_reserve()
+                ) as pool:
                     with Session(engine) as session:
                         entries = select_enrich_candidates(
                             session,

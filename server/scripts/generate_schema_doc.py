@@ -55,6 +55,7 @@ DOMAIN_ORDER: list[tuple[str, list[str]]] = [
             "user_follows",
             "radar_tracks",
             "radar_trends",
+            "editorial_chart_entries",
             "user_radar_state",
         ],
     ),

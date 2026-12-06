@@ -39,6 +39,7 @@ CRON_SCHEDULES = {
     "workers.tasks.check_followed_artists": "45 4 * * *",
     "workers.tasks.refresh_beatport_token": "40 */6 * * *",
     "workers.tasks.discover_playlists": "0 9 * * 6",
+    "workers.tasks.ingest_beatport_charts": "20 1 * * *",
 }
 
 

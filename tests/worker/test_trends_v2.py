@@ -476,3 +476,383 @@ class TestHiddenCatalogExcluded:
 
         assert "c.hidden_reason IS NULL" in source[radar_start:radar_end]
         assert "c.hidden_reason IS NULL" in source[set_start:set_end]
+
+
+# ── C15 lot 4: per-source weights + editorial charts ─────────────────────────
+
+
+class TestSourceWeightParams:
+    """The per-source weights are module defaults, overridable by env at runtime,
+    and reach the query as bind params (never string-interpolated)."""
+
+    _ENV = [
+        "TREND_WEIGHT_SET",
+        "TREND_WEIGHT_DEEZER",
+        "TREND_WEIGHT_TIDAL",
+        "TREND_WEIGHT_SPOTIFY",
+        "TREND_WEIGHT_BEATPORT",
+        "TREND_WEIGHT_BEATPORT_TOP100",
+        "TREND_WEIGHT_BEATPORT_DJ_CHART",
+    ]
+
+    @pytest.fixture(autouse=True)
+    def _clean_env(self, monkeypatch):
+        for name in self._ENV:
+            monkeypatch.delenv(name, raising=False)
+
+    def test_defaults(self):
+        from workers.tasks.trends import _source_weight_params
+
+        assert _source_weight_params() == {
+            "w_set": 3.0,
+            "w_deezer": 1.0,
+            "w_tidal": 1.0,
+            "w_spotify": 0.5,
+            "w_beatport": 1.5,
+            "w_top100": 1.0,
+            "w_djchart": 1.5,
+        }
+
+    def test_env_override_read_at_call_time(self, monkeypatch):
+        from workers.tasks.trends import _source_weight_params
+
+        monkeypatch.setenv("TREND_WEIGHT_DEEZER", "2.5")
+        assert _source_weight_params()["w_deezer"] == 2.5
+        monkeypatch.setenv("TREND_WEIGHT_DEEZER", "0.75")
+        assert _source_weight_params()["w_deezer"] == 0.75
+
+    def test_invalid_env_falls_back_to_default(self, monkeypatch):
+        from workers.tasks.trends import _source_weight_params
+
+        monkeypatch.setenv("TREND_WEIGHT_SPOTIFY", "not-a-number")
+        monkeypatch.setenv("TREND_WEIGHT_TIDAL", "  ")
+        params = _source_weight_params()
+        assert params["w_spotify"] == 0.5
+        assert params["w_tidal"] == 1.0
+
+    def test_weights_are_bound_not_interpolated(self):
+        import inspect
+        from workers.tasks.trends import compute_trends
+
+        source = inspect.getsource(compute_trends)
+        assert "**_source_weight_params()" in source
+        assert "WHEN entity_type = 'set' THEN :w_set" in source
+        assert "WHEN source = 'beatport' THEN :w_beatport" in source
+        # the former flat factor is gone
+        assert "CASE WHEN entity_type = 'set' THEN 3.0 ELSE 1.0 END" not in source
+
+
+class TestChartBranchSource:
+    """Source-inspection contract of the editorial charts branch (the SQL is
+    PG-only; the behaviour itself is covered by TestComputeTrendsPg below)."""
+
+    def _chart_branch(self):
+        import inspect
+        from workers.tasks.trends import compute_trends
+
+        source = inspect.getsource(compute_trends)
+        start = source.index("FROM editorial_chart_entries ece")
+        end = source.index("GROUP BY catalog_id, entity_key, source", start)
+        return source, source[start:end]
+
+    def test_chart_branch_excludes_masked_and_unmatched_rows(self):
+        _, branch = self._chart_branch()
+        assert "c.hidden_reason IS NULL" in branch
+        assert "e.catalog_id IS NOT NULL" in branch
+        assert "MAKE_INTERVAL(days => :window)" in branch
+
+    def test_top100_is_one_detection_dated_at_first_presence(self):
+        source, _ = self._chart_branch()
+        assert "MIN(chart_date)::timestamptz AS detected_at" in source
+        assert "'top100:'" in source
+        assert "'djchart:'" in source
+
+
+# ── PostgreSQL integration (the compute_trends SQL is PG-only) ───────────────
+
+_PG = os.environ.get("DATABASE_URL", "").startswith("postgresql")
+_TRENDS_MAINT_LOCK_KEY = 0xC154
+
+
+def _trends_run_maintenance(maint_dsn, statements):
+    """CREATE/DROP DATABASE under an advisory lock (autocommit), mirroring
+    test_import_rb_upsert.py / tests/api/conftest.py."""
+    import psycopg2
+
+    conn = psycopg2.connect(maint_dsn)
+    conn.autocommit = True
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT pg_advisory_lock(%s)", (_TRENDS_MAINT_LOCK_KEY,))
+        try:
+            for stmt in statements:
+                cur.execute(stmt)
+        finally:
+            cur.execute("SELECT pg_advisory_unlock(%s)", (_TRENDS_MAINT_LOCK_KEY,))
+        cur.close()
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def trends_pg_engine():
+    """Sync engine on a THROWAWAY database (never create_all/drop_all on
+    DATABASE_URL itself: under xdist that would wipe tests/api's per-worker
+    schema — see CLAUDE.md, Database & Alembic)."""
+    import models  # noqa: F401 — registers every table on Base.metadata
+    from database import Base
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
+    base_url = make_url(os.environ["DATABASE_URL"].replace("+asyncpg", ""))
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "solo")
+    test_db = f"{base_url.database}_trends_{worker}"
+    maint_dsn = base_url.render_as_string(hide_password=False)
+    terminate = (
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        f"WHERE datname = '{test_db}' AND pid <> pg_backend_pid()"
+    )
+    _trends_run_maintenance(
+        maint_dsn,
+        [
+            terminate,
+            f'DROP DATABASE IF EXISTS "{test_db}"',
+            f'CREATE DATABASE "{test_db}"',
+        ],
+    )
+    engine = create_engine(
+        base_url.set(
+            drivername="postgresql+psycopg2", database=test_db
+        ).render_as_string(hide_password=False)
+    )
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        Base.metadata.create_all(engine)
+        yield engine
+    finally:
+        engine.dispose()
+        _trends_run_maintenance(
+            maint_dsn, [terminate, f'DROP DATABASE IF EXISTS "{test_db}"']
+        )
+
+
+@pytest.mark.skipif(not _PG, reason="compute_trends SQL is PostgreSQL-only")
+class TestComputeTrendsPg:
+    """Runs the real compute_trends query on PostgreSQL and reads radar_trends."""
+
+    SIZE = 16  # >= SET_SIZE_FLOOR: plain 1/sqrt(n) size weight (= 0.25)
+
+    @pytest.fixture(autouse=True)
+    def _clean_env(self, monkeypatch):
+        for name in TestSourceWeightParams._ENV:
+            monkeypatch.delenv(name, raising=False)
+
+    # -- seeding helpers --
+
+    def _catalog(self, session, key, hidden=None):
+        from models import CatalogEntry
+
+        entry = CatalogEntry(
+            title=f"T {key}",
+            artist=f"A {key}",
+            normalized_key=f"a {key}|t {key}",
+            deezer_id=f"dz{key}",
+            hidden_reason=hidden,
+        )
+        session.add(entry)
+        session.flush()
+        return entry.id
+
+    def _playlist(self, session, catalog_id, source, age_days=1.0):
+        from models import RadarTrack, WatchedEntity
+
+        now = datetime.now(timezone.utc)
+        we = WatchedEntity(
+            external_id=f"{source}-{catalog_id}",
+            source=source,
+            track_count=self.SIZE,
+            created_at=now,
+        )
+        session.add(we)
+        session.flush()
+        session.add(
+            RadarTrack(
+                watched_entity_id=we.id,
+                external_track_id=f"x{catalog_id}",
+                source=source,
+                title="t",
+                detected_at=now - timedelta(days=age_days),
+                catalog_id=catalog_id,
+            )
+        )
+
+    def _set(self, session, catalog_id, age_days=1.0):
+        from models import DJSet, SetTrack
+
+        s = DJSet(
+            source="trackid",
+            title=f"set {catalog_id}",
+            created_at=datetime.now(timezone.utc) - timedelta(days=age_days),
+        )
+        session.add(s)
+        session.flush()
+        session.add(SetTrack(set_id=s.id, catalog_id=catalog_id, position=0))
+        for pos in range(1, self.SIZE):  # unmatched rows still size the set
+            session.add(SetTrack(set_id=s.id, catalog_id=None, position=pos))
+
+    def _chart(self, session, catalog_id, kind, chart_id, days_ago, track_count=100):
+        from models import EditorialChartEntry
+
+        chart_date = (datetime.now(timezone.utc) - timedelta(days=days_ago)).date()
+        session.add(
+            EditorialChartEntry(
+                source="beatport",
+                kind=kind,
+                chart_external_id=chart_id,
+                chart_date=chart_date,
+                external_track_id=f"bp{catalog_id}",
+                catalog_id=catalog_id,
+                track_count=track_count,
+            )
+        )
+
+    def _seed(self, engine, fn):
+        from sqlalchemy.orm import Session
+
+        with Session(engine) as session:
+            ids = fn(session)
+            session.commit()
+        return ids
+
+    def _run(self, engine, monkeypatch):
+        import workers.db as workers_db
+        from models import RadarTrend
+        from sqlalchemy import select
+        from sqlalchemy.orm import Session
+        from workers.tasks.trends import compute_trends
+
+        monkeypatch.setattr(workers_db, "get_engine", lambda: engine)
+        task_self = MagicMock()
+        task_self.request.id = "test-trends"
+        compute_trends(task_self, window_days=30)
+
+        with Session(engine) as session:
+            return {
+                t.catalog_id: t
+                for t in session.execute(select(RadarTrend)).scalars().all()
+            }
+
+    # -- tests --
+
+    def test_set_and_deezer_scores_unchanged_with_defaults(
+        self, trends_pg_engine, monkeypatch
+    ):
+        def seed(session):
+            set_cid, dz_cid = self._catalog(session, 1), self._catalog(session, 2)
+            self._set(session, set_cid)
+            self._playlist(session, dz_cid, "deezer")
+            return set_cid, dz_cid
+
+        set_cid, dz_cid = self._seed(trends_pg_engine, seed)
+        trends = self._run(trends_pg_engine, monkeypatch)
+
+        size_w = 1.0 / math.sqrt(self.SIZE)
+        # the former formula: decay * (set 3.0 | playlist 1.0) * 1/sqrt(n)
+        assert trends[set_cid].trend_score == pytest.approx(
+            _decay(1.0) * 3.0 * size_w, rel=1e-3
+        )
+        assert trends[dz_cid].trend_score == pytest.approx(
+            _decay(1.0) * 1.0 * size_w, rel=1e-3
+        )
+
+    def test_playlist_weight_by_platform(self, trends_pg_engine, monkeypatch):
+        def seed(session):
+            ids = {}
+            for i, src in enumerate(["deezer", "beatport", "spotify", "tidal"], 1):
+                ids[src] = self._catalog(session, i)
+                self._playlist(session, ids[src], src)
+            return ids
+
+        ids = self._seed(trends_pg_engine, seed)
+        trends = self._run(trends_pg_engine, monkeypatch)
+        dz = trends[ids["deezer"]].trend_score
+        assert trends[ids["beatport"]].trend_score == pytest.approx(1.5 * dz, rel=1e-3)
+        assert trends[ids["spotify"]].trend_score == pytest.approx(0.5 * dz, rel=1e-3)
+        assert trends[ids["tidal"]].trend_score == pytest.approx(dz, rel=1e-3)
+
+    def test_env_override_is_applied(self, trends_pg_engine, monkeypatch):
+        def seed(session):
+            dz_cid = self._catalog(session, 1)
+            self._playlist(session, dz_cid, "deezer")
+            return dz_cid
+
+        dz_cid = self._seed(trends_pg_engine, seed)
+        monkeypatch.setenv("TREND_WEIGHT_DEEZER", "2.0")
+        trends = self._run(trends_pg_engine, monkeypatch)
+        assert trends[dz_cid].trend_score == pytest.approx(
+            _decay(1.0) * 2.0 / math.sqrt(self.SIZE), rel=1e-3
+        )
+
+    def test_charts(self, trends_pg_engine, monkeypatch):
+        def seed(session):
+            keys = ["stay", "once", "two_dj", "one_dj", "masked", "old"]
+            ids = {k: self._catalog(session, i) for i, k in enumerate(keys, 1)}
+            from models import CatalogEntry
+
+            session.get(CatalogEntry, ids["masked"]).hidden_reason = "farm_fort"
+            # same genre Top 100 on 5 consecutive days vs once (its first day)
+            for d in range(5):
+                self._chart(session, ids["stay"], "top100", "g1", days_ago=4 - d)
+            self._chart(session, ids["once"], "top100", "g1", days_ago=4)
+            # two distinct DJ charts vs one
+            for chart_id in ("c1", "c2"):
+                self._chart(
+                    session, ids["two_dj"], "dj_chart", chart_id, 2, track_count=10
+                )
+            self._chart(session, ids["one_dj"], "dj_chart", "c3", 2, track_count=10)
+            # masked title / out-of-window chart
+            self._chart(session, ids["masked"], "top100", "g2", days_ago=1)
+            self._chart(session, ids["old"], "top100", "g3", days_ago=40)
+            return ids
+
+        ids = self._seed(trends_pg_engine, seed)
+        trends = self._run(trends_pg_engine, monkeypatch)
+
+        # N days in the same Top 100 = ONE detection, same score as a single day
+        assert trends[ids["stay"]].detection_count == 1
+        assert trends[ids["stay"]].trend_score == pytest.approx(
+            trends[ids["once"]].trend_score, rel=1e-6
+        )
+        # two DJ charts = two detections (one source)
+        assert trends[ids["two_dj"]].detection_count == 2
+        assert trends[ids["two_dj"]].source_count == 1
+        assert trends[ids["one_dj"]].detection_count == 1
+        # masked / out-of-window rows are ignored
+        assert ids["masked"] not in trends
+        assert ids["old"] not in trends
+
+        from models import CrawlLog
+        from sqlalchemy import select
+        from sqlalchemy.orm import Session
+
+        with Session(trends_pg_engine) as session:
+            log = session.execute(
+                select(CrawlLog).where(CrawlLog.task_type == "compute_trends")
+            ).scalar_one()
+        # stay 1 + once 1 + two_dj 2 + one_dj 1
+        assert log.stats["chart_detections"] == 5
+
+    def test_chart_counts_as_a_distinct_source(self, trends_pg_engine, monkeypatch):
+        """A chart presence counts in the convergence bonus (distinct sources)."""
+
+        def seed(session):
+            cid = self._catalog(session, 1)
+            self._playlist(session, cid, "deezer")
+            self._chart(session, cid, "dj_chart", "c1", days_ago=1)
+            return cid
+
+        cid = self._seed(trends_pg_engine, seed)
+        trends = self._run(trends_pg_engine, monkeypatch)
+        assert trends[cid].source_count == 2
+        assert trends[cid].detection_count == 2

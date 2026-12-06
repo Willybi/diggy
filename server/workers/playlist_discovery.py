@@ -18,6 +18,11 @@ Errors follow the source-client contract (``workers.source_clients``):
 * Tidal playlists are loaded through ``_tidal_playlist``, which translates a
   confirmed 404 / ``ObjectNotFound`` (and nothing else) into
   ``PlaylistGoneError("tidal", id)``.
+* Beatport curation playlists (C15 lot 2) are read through
+  ``source_clients._beatport_call`` (API v4 via ``HttpPool``): a 404 →
+  ``PlaylistGoneError("beatport", id)``, a run-wide stop (daily cap, 429, no
+  token) → ``BeatportUnavailableError`` (the caller stops the Beatport pass).
+  The enumeration lets ``BeatportStopError`` propagate unchanged.
 
 Tunables are env vars ``PLAYLIST_DISCOVERY_<NAME>`` read once at import.
 """
@@ -25,9 +30,13 @@ Tunables are env vars ``PLAYLIST_DISCOVERY_<NAME>`` read once at import.
 import logging
 import os
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
-from workers.playlist_scoring import PlaylistSample, SampleTrack
+from workers.playlist_scoring import (
+    FRESHNESS_MODE_RELEASE_WINDOW,
+    PlaylistSample,
+    SampleTrack,
+)
 from workers.source_clients import (
     DEEZER_API,
     PlaylistGoneError,
@@ -56,6 +65,11 @@ TIDAL_PAGES = _env_csv(
 RELEASE_SAMPLE = int(os.environ.get("PLAYLIST_DISCOVERY_RELEASE_SAMPLE", 15))
 # Pause (seconds) after each Deezer API call.
 DEEZER_INTERVAL = float(os.environ.get("PLAYLIST_DISCOVERY_DEEZER_INTERVAL", 0.2))
+# Beatport curation playlists not updated for more than N days are skipped
+# before evaluation (C15 lot 2 pre-filter, from the listing dates).
+BEATPORT_MAX_AGE_DAYS = int(
+    os.environ.get("PLAYLIST_DISCOVERY_BEATPORT_MAX_AGE_DAYS", 45)
+)
 
 # Marker identifying a Deezer editorial account in its display name
 # ("Georges - Deezer Electronic Editor").
@@ -303,4 +317,137 @@ def evaluate_tidal_playlist(session, external_id: str) -> PlaylistSample:
         track_count=getattr(playlist, "num_tracks", None),
         fans=None,
         tracks=tracks,
+    )
+
+
+# ──────────────────────────────────────────────────────────────
+# Beatport (curation playlists, C15 lot 2)
+# ──────────────────────────────────────────────────────────────
+
+
+def _parse_iso_datetime(value) -> datetime | None:
+    """An API v4 ISO timestamp ("2026-12-04T17:54:44-07:00", "...Z", a bare
+    date) → aware UTC datetime; None when absent or unparsable."""
+    if not value:
+        return None
+    raw = str(value).strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return _to_utc(parsed)
+
+
+def select_fresh_beatport_playlists(
+    items, now: datetime, max_age_days: int | None = None
+) -> tuple[list[str], int]:
+    """Pre-filter + order the curation listing items (pure, no I/O).
+
+    Each item is dated by its ``updated_date`` (fallback ``created_date``).
+    Kept: items updated at most ``max_age_days`` (default
+    ``BEATPORT_MAX_AGE_DAYS``) before ``now``, newest first (id DESC on equal
+    dates); an item with NO usable date is kept too, at the end (defensive),
+    id DESC. Returns ``(ids, skipped_stale)``.
+    """
+    if max_age_days is None:
+        max_age_days = BEATPORT_MAX_AGE_DAYS
+    cutoff = _to_utc(now) - timedelta(days=max_age_days)
+    dated: list[tuple[datetime, int]] = []
+    undated: list[int] = []
+    skipped = 0
+    for item in items:
+        try:
+            pid = int(item.get("id"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        when = _parse_iso_datetime(item.get("updated_date")) or _parse_iso_datetime(
+            item.get("created_date")
+        )
+        if when is None:
+            undated.append(pid)
+        elif when < cutoff:
+            skipped += 1
+        else:
+            dated.append((when, pid))
+    dated.sort(reverse=True)
+    undated.sort(reverse=True)
+    return [str(pid) for _, pid in dated] + [str(pid) for pid in undated], skipped
+
+
+def enumerate_beatport_candidates(
+    genre_ids, *, now: datetime | None = None, max_age_days: int | None = None
+) -> tuple[list[str], int]:
+    """Ids of the recently-updated Beatport curation playlists of the given
+    genres, newest first, + the number of listing items skipped as stale (see
+    :func:`select_fresh_beatport_playlists`).
+
+    One ``HttpPool`` for the whole listing (one run-wide stop state); a
+    ``BeatportStopError`` propagates (the caller stops the Beatport pass).
+    """
+    from workers.beatport_curation import enumerate_curation_playlists, run_beatport
+
+    genre_ids = list(genre_ids)
+    if not genre_ids:
+        return [], 0
+    items = run_beatport(lambda pool: enumerate_curation_playlists(pool, genre_ids))
+    ids, skipped = select_fresh_beatport_playlists(
+        items, now or datetime.now(timezone.utc), max_age_days
+    )
+    logger.info(
+        "playlist discovery: %d Beatport candidate playlist(s) over %d genre(s) "
+        "(%d stale skipped)",
+        len(ids),
+        len(genre_ids),
+        skipped,
+    )
+    return ids, skipped
+
+
+def evaluate_beatport_playlist(external_id: str) -> PlaylistSample:
+    """Build the :class:`PlaylistSample` of a Beatport curation playlist.
+
+    Beatport exposes NO add date: the sample is in the ``release_window``
+    freshness mode, each track dated by its ``new_release_date`` (else its
+    ``publish_date``). ``fans`` is unknown (None).
+
+    Raises ``PlaylistGoneError`` / ``BeatportUnavailableError`` (see the module
+    docstring); any other error propagates unchanged.
+    """
+    from workers.beatport_curation import (
+        fetch_curation_playlist_meta,
+        fetch_curation_playlist_tracks,
+    )
+    from workers.source_clients import _beatport_call, _beatport_owner
+
+    async def _fetch(pool):
+        meta = await fetch_curation_playlist_meta(pool, external_id)
+        raws = await fetch_curation_playlist_tracks(pool, external_id)
+        return meta, raws
+
+    meta, raws = _beatport_call(external_id, _fetch)
+    tracks = [
+        SampleTrack(
+            isrc=_normalize_isrc(raw.get("isrc")),
+            added_at=None,
+            release_date=_to_date(raw.get("new_release_date"))
+            or _to_date(raw.get("publish_date")),
+        )
+        for raw in raws
+    ]
+    track_count = meta.get("track_count")
+    if track_count is None:
+        track_count = meta.get("tracks_count")
+    if track_count is None:
+        track_count = len(tracks)
+    return PlaylistSample(
+        source="beatport",
+        external_id=str(external_id),
+        title=meta.get("name") or meta.get("title") or "",
+        owner=_beatport_owner(meta),
+        track_count=track_count,
+        fans=None,
+        tracks=tracks,
+        freshness_mode=FRESHNESS_MODE_RELEASE_WINDOW,
     )

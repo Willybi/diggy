@@ -266,10 +266,10 @@ def crawl_radar(self):
 )
 def crawl_single_playlist(self, playlist_id: int):
     """
-    Crawl une seule playlist (Deezer, TIDAL, ou Spotify) par son watched_entity ID.
+    Crawl une seule playlist (Deezer, TIDAL, Spotify ou Beatport) par son watched_entity ID.
     Uses direct DB access (bulk ops) + concurrent async enrichment.
     """
-    from workers.source_clients import DeezerQuotaError
+    from workers.source_clients import BeatportUnavailableError, DeezerQuotaError
 
     r = redis_lib.from_url(os.environ.get("REDIS_URL", "redis://redis:6379/0"))
     # Lock timeout must exceed the task's time_limit (4500s) so it cannot expire mid-run
@@ -290,6 +290,21 @@ def crawl_single_playlist(self, playlist_id: int):
             playlist_id,
         )
         return {"skipped": True, "playlist_id": playlist_id, "reason": "deezer_quota"}
+    except BeatportUnavailableError as e:
+        # C15 twin of the Deezer quota skip: a Beatport run-wide stop (daily cap
+        # spent, 429, no token) is transient — no DLQ, no ERROR log, retried at
+        # the next crawl_radar beat. Never a cleanup (only PlaylistGoneError is).
+        logger.warning(
+            "Beatport unavailable (%s) crawling playlist %s — skipping, retried "
+            "next beat",
+            e.reason,
+            playlist_id,
+        )
+        return {
+            "skipped": True,
+            "playlist_id": playlist_id,
+            "reason": "beatport_unavailable",
+        }
     finally:
         try:
             lock.release()
@@ -422,13 +437,26 @@ def _crawl_single_playlist_inner(self, playlist_id: int):
                 )
                 inserted = crawl_result["inserted"]
                 removed = crawl_result["removed"]
+                # C15: catalog id → raw Beatport payload, captured before the
+                # commit expires the entries (first source track wins on a dup).
+                payload_by_catalog_id = _raw_payloads_by_catalog_id(
+                    source_tracks, catalog_map
+                )
                 session.commit()
+
+            # 2b. C15 — a Beatport playlist ships the full track payload: write
+            # it straight to the catalog (ISRC-guarded) instead of searching.
+            bp_stamped = 0
+            if payload_by_catalog_id:
+                bp_stamped = _stamp_beatport_payloads(
+                    engine, playlist_id, payload_by_catalog_id
+                )
 
             # 3 & 4. Async enrichment (Deezer + Beatport) — concurrent
             async def _async_enrich():
                 from datetime import datetime, timezone
 
-                from workers.async_http import HttpPool
+                from workers.async_http import HttpPool, beatport_trends_reserve
                 from workers.enrichment import (
                     enrich_beatport_batch,
                     enrich_deezer_batch,
@@ -442,7 +470,11 @@ def _crawl_single_playlist_inner(self, playlist_id: int):
                 dz_stats = {"enriched": 0, "errors": 0}
                 bp_stats = {"enriched": 0, "not_found": 0, "errors": 0}
 
-                async with HttpPool(limiter) as pool:
+                # C15: the inline Beatport search leaves the trends reserve of the
+                # daily cap to the editorial tasks (Deezer calls are unaffected).
+                async with HttpPool(
+                    limiter, beatport_reserve=beatport_trends_reserve()
+                ) as pool:
                     with Session(engine) as session:
                         # Preload ISRCs
                         existing_isrcs = {
@@ -514,20 +546,26 @@ def _crawl_single_playlist_inner(self, playlist_id: int):
                         ):
                             dz_stats = {"enriched": 0, "errors": len(dz_entries)}
 
-                        # Beatport enrichment — entries missing beatport_id
-                        bp_entries = (
-                            session.execute(
-                                select(CatalogEntry).where(
-                                    CatalogEntry.id.in_(catalog_ids),
-                                    CatalogEntry.beatport_id.is_(None),
-                                    not_recently_searched(
-                                        CatalogEntry.beatport_searched_at, now
-                                    ),
+                        # Beatport enrichment — entries missing beatport_id.
+                        # C15: skipped for a Beatport playlist — its payload was
+                        # stamped in 2b; the rows it could not stamp (no equal
+                        # ISRC) are left to the hourly drain's validated
+                        # matchers rather than spending calls here.
+                        bp_entries = []
+                        if source != "beatport":
+                            bp_entries = (
+                                session.execute(
+                                    select(CatalogEntry).where(
+                                        CatalogEntry.id.in_(catalog_ids),
+                                        CatalogEntry.beatport_id.is_(None),
+                                        not_recently_searched(
+                                            CatalogEntry.beatport_searched_at, now
+                                        ),
+                                    )
                                 )
+                                .scalars()
+                                .all()
                             )
-                            .scalars()
-                            .all()
-                        )
 
                         if bp_entries:
                             bp_stats = await enrich_beatport_batch(
@@ -571,6 +609,7 @@ def _crawl_single_playlist_inner(self, playlist_id: int):
                     "removed": removed,
                     "enriched": dz_stats.get("enriched", 0),
                     "bp_enriched": bp_stats.get("enriched", 0),
+                    "bp_stamped": bp_stamped,
                     "total_tracks": len(source_tracks),
                 }
             )
@@ -583,5 +622,85 @@ def _crawl_single_playlist_inner(self, playlist_id: int):
         "removed": removed,
         "enriched": dz_stats.get("enriched", 0),
         "bp_enriched": bp_stats.get("enriched", 0),
+        "bp_stamped": bp_stamped,
         "total_tracks": len(source_tracks),
     }
+
+
+def _raw_payloads_by_catalog_id(source_tracks, catalog_map) -> dict[int, dict]:
+    """Map each catalog id to the raw payload of its source track (C15).
+
+    Only source tracks carrying a ``raw`` payload (Beatport) contribute; the
+    catalog row is found the way ``bulk_insert_radar_tracks`` finds it. The first
+    source track wins when two resolve to the same row.
+    """
+    payloads: dict[int, dict] = {}
+    if not any(getattr(st, "raw", None) for st in source_tracks):
+        return payloads
+
+    sys.path.insert(0, "/app")
+    from utils import make_normalized_key
+
+    for st in source_tracks:
+        raw = getattr(st, "raw", None)
+        if not raw:
+            continue
+        entry = catalog_map.get(make_normalized_key(st.title, st.artist))
+        if entry is None or entry.id is None:
+            continue
+        payloads.setdefault(entry.id, raw)
+    return payloads
+
+
+def _stamp_beatport_payloads(engine, playlist_id: int, payloads: dict[int, dict]) -> int:
+    """Write the Beatport payloads onto their catalog rows; return how many.
+
+    Runs in its own session AFTER the radar insert is committed, so a failed
+    stamp never costs the crawl itself. Committed through the shared
+    ``_commit_batch_or_discard`` (a concurrent-write failure discards the batch:
+    the rows stay un-stamped and the hourly drain picks them up).
+    """
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+    from sqlalchemy.orm.exc import ObjectDeletedError
+
+    sys.path.insert(0, "/app")
+    from models import CatalogEntry
+    from workers.beatport_curation import stamp_beatport_payload
+    from workers.tasks.catalog import _commit_batch_or_discard
+
+    stamped = 0
+    with Session(engine) as session:
+        entries = (
+            session.execute(
+                select(CatalogEntry).where(CatalogEntry.id.in_(list(payloads)))
+            )
+            .scalars()
+            .all()
+        )
+        for entry in entries:
+            # A merge earlier in this loop may have deleted this row: resolve
+            # the PK once, under guard (same race as the enrichment batches).
+            try:
+                entry_id = entry.id
+            except ObjectDeletedError:
+                continue
+            try:
+                if stamp_beatport_payload(session, entry, payloads[entry_id]):
+                    stamped += 1
+            except Exception:
+                # Per-row failure: the row stays un-stamped (E1-eligible for the
+                # drain); a poisoned session is handled by the commit helper.
+                logger.warning(
+                    "Beatport payload stamp failed for catalog %s (playlist %s)",
+                    entry_id,
+                    playlist_id,
+                    exc_info=True,
+                )
+        if not _commit_batch_or_discard(
+            session,
+            label=f"crawl_single_playlist[{playlist_id}] beatport stamp",
+            batch_len=len(entries),
+        ):
+            stamped = 0
+    return stamped

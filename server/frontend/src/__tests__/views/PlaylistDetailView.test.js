@@ -134,6 +134,25 @@ describe('PlaylistDetailView', () => {
     expect(link.attributes('href')).toBe('https://www.deezer.com/playlist/PL1')
   })
 
+  it('names a beatport source with a non-clickable glyph and NO external link', async () => {
+    const wrapper = await mountView(
+      makePlaylist({ source: 'beatport', external_id: '12345', owner: 'Beatport' }),
+    )
+    expect(wrapper.find('.hero-source').exists()).toBe(true)
+    expect(wrapper.find('.hero-source-name').text()).toBe('Beatport')
+    expect(wrapper.find('.hero-source .plink--glyph').exists()).toBe(true)
+    expect(wrapper.find('.hero-source .plink--btn').exists()).toBe(false)
+    expect(wrapper.find('.hero-source a').exists()).toBe(false)
+    expect(wrapper.html()).not.toContain('beatport.com')
+    // Owner « Beatport » is redundant with the source → hidden.
+    expect(wrapper.find('.hero-owner').exists()).toBe(false)
+  })
+
+  it('hides the source block for an unknown source', async () => {
+    const wrapper = await mountView(makePlaylist({ source: 'mystery' }))
+    expect(wrapper.find('.hero-source').exists()).toBe(false)
+  })
+
   it('hides the owner when it is redundant with the source', async () => {
     const wrapper = await mountView(makePlaylist({ owner: 'Deezer', source: 'deezer' }))
     expect(wrapper.find('.hero-owner').exists()).toBe(false)
@@ -292,6 +311,12 @@ describe('PlaylistDetailView', () => {
     const wrapper = await mountView(makePlaylist({ has_artwork: false, source: 'deezer' }))
     expect(wrapper.find('.admin-card').exists()).toBe(true)
     expect(wrapper.find('.btn-sync').text()).toContain('Fetch artwork Deezer')
+  })
+
+  it('hides the Deezer AdminCard on a beatport playlist without artwork', async () => {
+    authMock.user = { is_admin: true }
+    const wrapper = await mountView(makePlaylist({ has_artwork: false, source: 'beatport' }))
+    expect(wrapper.find('.admin-card').exists()).toBe(false)
   })
 
   it('hides the AdminCard for a non-admin', async () => {

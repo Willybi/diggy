@@ -133,6 +133,25 @@ def _beatport_daily_cap() -> int:
         return BEATPORT_DAILY_CAP_DEFAULT
 
 
+# C15 — share of the daily cap kept for the editorial trend tasks (Beatport
+# curation playlists). The hourly enrichment drain and the inline Beatport search
+# of crawl_single_playlist build their pool with this reserve, so they stop at
+# ``cap - reserve`` and the editorial reads (pool built WITHOUT a reserve) still
+# have budget left the same day. Read at call time; <= 0 disables it.
+BEATPORT_TRENDS_RESERVE_DEFAULT = 1500
+
+
+def beatport_trends_reserve() -> int:
+    """The ``BEATPORT_TRENDS_RESERVE`` env value (default 1500, never < 0)."""
+    try:
+        value = int(
+            os.environ.get("BEATPORT_TRENDS_RESERVE", BEATPORT_TRENDS_RESERVE_DEFAULT)
+        )
+    except ValueError:
+        value = BEATPORT_TRENDS_RESERVE_DEFAULT
+    return max(value, 0)
+
+
 def _warn_daily_cap_fail_open(exc: Exception) -> None:
     global _daily_cap_warned
     if not _daily_cap_warned:
@@ -157,8 +176,15 @@ def _beatport_auth_module():
 class HttpPool:
     """Async HTTP client pool with per-source rate limiting and retry."""
 
-    def __init__(self, limiter: RateLimiter | None = None):
+    def __init__(
+        self, limiter: RateLimiter | None = None, *, beatport_reserve: int = 0
+    ):
         self.limiter = limiter or RateLimiter()
+        # C15 — calls of the daily Beatport budget this pool leaves untouched:
+        # its effective cap is ``cap - reserve`` (see beatport_trends_reserve).
+        # The shared counter, its key and the global cap are unchanged; only
+        # where THIS pool stops moves. 0 (the default) = the whole cap.
+        self.beatport_reserve = max(int(beatport_reserve or 0), 0)
         self._client: httpx.AsyncClient | None = None
         # E3 — run-wide Beatport stop: the FIRST stop condition met by any call
         # of this pool. Every later Beatport call short-circuits without touching
@@ -299,7 +325,9 @@ class HttpPool:
         except Exception as exc:  # fail-open: Redis down must not stop the drain
             _warn_daily_cap_fail_open(exc)
             return
-        if count > _beatport_daily_cap():
+        # Same stop (and same "never _mark_searched" semantics) whether the
+        # global cap or this pool's reserve-lowered cap is the one reached.
+        if count > _beatport_daily_cap() - self.beatport_reserve:
             raise self._stop(BeatportDailyCapReached(0, path))
 
     async def _beatport_token(self, path: str) -> str:

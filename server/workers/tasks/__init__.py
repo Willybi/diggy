@@ -14,6 +14,7 @@ from workers.tasks.catalog import (
     refresh_beatport_token,
 )
 from workers.tasks.channels import autolink_official_channels
+from workers.tasks.charts import ingest_beatport_charts
 from workers.tasks.cohort import recompute_artist_cohort
 from workers.tasks.genres import (
     finalize_reclassify,
@@ -65,4 +66,5 @@ __all__ = [
     "crawl_youtube_channels",
     "backfill_youtube_channel",
     "discover_playlists",
+    "ingest_beatport_charts",
 ]

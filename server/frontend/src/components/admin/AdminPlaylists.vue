@@ -316,7 +316,7 @@ const COLLAPSED_ROWS = 5
 // une playlist auto est retirée après 4 semaines basses consécutives.
 const RETIRE_AFTER_LOW_WEEKS = 4
 
-const SOURCE_LABELS = { deezer: 'Deezer', tidal: 'Tidal' }
+const SOURCE_LABELS = { deezer: 'Deezer', tidal: 'Tidal', beatport: 'Beatport' }
 
 // ── Formatage (défensif : toute valeur absente → « — ») ──
 function fmtInt(n) {

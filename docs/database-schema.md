@@ -1,7 +1,7 @@
 # Diggy - Database Schema
 
 > **Auto-generated** from `server/api/models/`. Do not edit below the MANUAL block — regenerate via `/schema_doc`.
-> 36 tables across 7 domains.
+> 37 tables across 7 domains.
 
 <!-- MANUAL:BEGIN -->
 ## Conventions & domain rules
@@ -79,7 +79,7 @@ is auto-generated — do not edit it directly.
 
 **Catalog hub:** `catalog` · `catalog_artists` · `albums` · `catalog_albums` · `track_embeddings` · `user_tracks`
 **Users:** `users` · `user_opinions` · `user_collections` · `collection_items` · `collection_folders`
-**Radar:** `watched_entities` · `playlist_candidates` · `user_follows` · `radar_tracks` · `radar_trends` · `user_radar_state`
+**Radar:** `watched_entities` · `playlist_candidates` · `user_follows` · `radar_tracks` · `radar_trends` · `editorial_chart_entries` · `user_radar_state`
 **Artists:** `artists` · `artist_aliases` · `artist_flags` · `followed_artists` · `artist_activity` · `artist_cohort`
 **Sets:** `sets` · `set_artists` · `set_tracks` · `set_flags` · `user_set_follows` · `trackid_index` · `channels`
 **Genres:** `genre_nodes` · `genre_edges` · `genre_mappings`
@@ -419,6 +419,33 @@ PK: `catalog_id`
 **Indexes:**
 - `ix_radar_trends_family_rank`: `family`, `rank_in_family`
 - `ix_radar_trends_rank_global`: `rank_global`
+
+### `editorial_chart_entries`
+
+PK: `id`
+
+| Column | Type | Nullable | Unique | FK | Default |
+|--------|------|----------|--------|----|---------|
+| `id` **PK** | Integer | no |  |  |  |
+| `source` | String(20) | no |  |  |  |
+| `kind` | String(20) | no |  |  |  |
+| `chart_external_id` | String(64) | no |  |  |  |
+| `chart_title` | String(255) | yes |  |  |  |
+| `genre_name` | String(100) | yes |  |  |  |
+| `chart_date` | Date | no |  |  |  |
+| `position` | Integer | yes |  |  |  |
+| `external_track_id` | String(64) | no |  |  |  |
+| `isrc` | String(20) | yes |  |  |  |
+| `catalog_id` | Integer | yes |  | FK → catalog.id ON DELETE SET NULL |  |
+| `track_count` | Integer | yes |  |  |  |
+| `captured_at` | DateTime(tz) | yes |  |  |  |
+
+**Indexes:**
+- `ix_editorial_chart_entries_catalog`: `catalog_id`
+- `ix_editorial_chart_entries_chart_date`: `chart_date`
+
+**Unique constraints:**
+- `source`, `kind`, `chart_external_id`, `chart_date`, `external_track_id` (`uq_editorial_chart_entry`)
 
 ### `user_radar_state`
 

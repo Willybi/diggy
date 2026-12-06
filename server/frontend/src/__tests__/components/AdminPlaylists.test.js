@@ -119,6 +119,17 @@ describe('AdminPlaylists', () => {
     expect(dismissed[1].text()).toContain('Retirée')
   })
 
+  it('labels beatport candidates and auto playlists « Beatport », without any link', async () => {
+    primeGet({
+      candidates: [candidate({ source: 'beatport', title: 'Best New Dubstep: December 2026' })],
+      auto: [autoPlaylist({ source: 'beatport', title: 'Hype Techno' })],
+    })
+    const wrapper = await mountIt()
+    expect(wrapper.find('.apl-cand-row .at-source').text()).toBe('Beatport')
+    expect(wrapper.find('.apl-auto-row .at-source').text()).toBe('Beatport')
+    expect(wrapper.html()).not.toContain('beatport.com')
+  })
+
   it('shows « — » when signals are null or partial', async () => {
     primeGet({
       candidates: [candidate({ signals: null, score: null, fans: null })],

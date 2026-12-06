@@ -143,6 +143,7 @@
         <SourceBadge source="deezer" />
         <SourceBadge source="tidal" />
         <SourceBadge source="spotify" />
+        <SourceBadge source="beatport" />
       </div>
 
       <h3 class="ds-h3 mono">StyleTag · piliers de genre (hues)</h3>

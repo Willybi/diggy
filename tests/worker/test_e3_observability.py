@@ -321,6 +321,7 @@ class TestCronSchedulesMatchBeat:
             "workers.tasks.check_followed_artists",
             "workers.tasks.refresh_beatport_token",
             "workers.tasks.discover_playlists",
+            "workers.tasks.ingest_beatport_charts",
         }
 
     def test_refresh_token_beat_entry_and_route(self):
@@ -477,7 +478,7 @@ class TestDailyCapRunStaysSuccess:
 
         monkeypatch.setitem(
             sys.modules, "workers.async_http",
-            MagicMock(HttpPool=lambda limiter: _Pool()),
+            MagicMock(HttpPool=lambda limiter, **kw: _Pool()),
         )
         enrichment = MagicMock()
         enrichment.select_enrich_candidates.return_value = [MagicMock()] * 60

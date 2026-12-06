@@ -36,9 +36,16 @@
             </div>
           </div>
 
-          <!-- Source link (P3) -->
-          <div v-if="externalUrl" class="hero-source">
-            <PlatformLink :platform="playlist.source" :href="externalUrl" size="md" />
+          <!-- Source link (P3). Beatport curation playlists have no public URL:
+               the source is still named, with a non-clickable glyph instead of a link. -->
+          <div v-if="sourceLabel" class="hero-source">
+            <PlatformLink
+              v-if="externalUrl"
+              :platform="playlist.source"
+              :href="externalUrl"
+              size="md"
+            />
+            <PlatformLink v-else :platform="playlist.source" variant="glyph" />
             <span class="hero-source-tx">
               <span class="hero-source-label">Source</span>
               <span class="hero-source-name">{{ sourceLabel }}</span>
@@ -206,7 +213,7 @@ const crawlPoll = useTaskPoll(() => `/api/watchlist/${route.params.id}/crawl-sta
 })
 
 const sourceLabel = computed(() => {
-  const map = { deezer: 'Deezer', tidal: 'TIDAL', spotify: 'Spotify' }
+  const map = { deezer: 'Deezer', tidal: 'TIDAL', spotify: 'Spotify', beatport: 'Beatport' }
   return map[playlist.value?.source] || null
 })
 
@@ -220,6 +227,9 @@ const externalUrl = computed(() => {
       return `https://listen.tidal.com/playlist/${eid}`
     case 'spotify':
       return `https://open.spotify.com/playlist/${eid}`
+    // Beatport curation playlists are private (is_public=false) and the API exposes
+    // neither slug nor public URL: no link rather than a fabricated, broken one.
+    case 'beatport':
     default:
       return null
   }

@@ -131,6 +131,7 @@ celery_app.conf.update(
         "workers.tasks.link_set_artists": {"queue": "enrich"},
         # C15.0 — playlist discovery reads the Deezer/Tidal APIs (rate-limited)
         "workers.tasks.discover_playlists": {"queue": "enrich"},
+        "workers.tasks.ingest_beatport_charts": {"queue": "enrich"},
     },
     # Dead letter queue — consumed by default queue list, inspectable via Redis
     task_default_queue="celery",
@@ -318,6 +319,17 @@ celery_app.conf.update(
         "discover-playlists-weekly": {
             "task": "workers.tasks.discover_playlists",
             "schedule": crontab(day_of_week=6, hour=9, minute=0),  # samedi 9h
+        },
+        # C15 lot 3 — Top 100 Beatport par genre pertinent + charts DJ publiés
+        # récemment → editorial_chart_entries (lu par compute_trends). API
+        # Beatport v4 (~200 appels/run, plafond quotidien COMPLET, sans réserve)
+        # → queue enrich. 01h20 : juste après le renouvellement du compteur
+        # quotidien UTC (en heure d'hiver ; 23h20 UTC en heure d'été). Coexiste
+        # avec le drain Beatport horaire (même fenêtre de débit partagée).
+        # Single-instance via lock:ingest_beatport_charts.
+        "ingest-beatport-charts-daily": {
+            "task": "workers.tasks.ingest_beatport_charts",
+            "schedule": crontab(hour=1, minute=20),  # tous les jours à 1h20
         },
     },
 )

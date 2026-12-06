@@ -53,6 +53,24 @@ IS an ``Exception`` → that decorator turns a soft timeout into a retry loop).
 Invariants honoured: a ``DeezerQuotaError`` is transient (it stops the Deezer
 work of the run, the Tidal pass still runs), a ``PlaylistGoneError`` only skips
 the playlist, an unavailable Tidal session only skips the Tidal work.
+
+Beatport curation playlists (C15 lot 2) — behind the runtime switch
+``PLAYLIST_DISCOVERY_BEATPORT_ENABLED`` (OFF by default). Off: no Beatport call
+at all, the ``auto`` Beatport rows are not re-evaluated, the stats only gain
+``beatport_enabled: false``. On: a Beatport pass runs AFTER the Deezer pass (it
+never starves the existing sources; a run cut by the deadline skips it): the
+relevant Beatport genres (``beatport_curation.relevant_beatport_genres``) →
+their curation playlists, newest first → evaluated (release-window freshness,
+Beatport has no add date) and persisted like the others, at most
+``PLAYLIST_DISCOVERY_BEATPORT_MAX_EVAL`` Beatport evaluations per run
+(re-evaluations included). A run-wide Beatport stop (daily cap, 429, no token)
+stops the Beatport work only (stat ``beatport_stop``). With the switch on, the
+Deezer pass stops ``PLAYLIST_DISCOVERY_BEATPORT_TIME_SLICE_SECONDS`` (900) before
+the run deadline, exactly like on the deadline (cursor saved, stat
+``deezer_sliced``), so the Beatport pass always gets its slice. The candidates
+are pre-filtered on the listing's ``updated_date`` (fallback ``created_date``):
+older than ``PLAYLIST_DISCOVERY_BEATPORT_MAX_AGE_DAYS`` (45) = skipped without a
+call (stat ``skipped_stale_beatport``).
 """
 
 import logging
@@ -89,6 +107,14 @@ PLAYLIST_DISCOVERY_DEADLINE_MARGIN = int(
 # the first rollout: the run only records candidates (and flags would_auto).
 PLAYLIST_DISCOVERY_DEFAULT_AUTO_FOLLOW = "0"
 PLAYLIST_DISCOVERY_DEFAULT_MAX_AUTO_PER_RUN = 10
+# Beatport curation pass (C15 lot 2): OFF by default, so a deploy changes nothing
+# until the switch is set; per-run cap on Beatport evaluations.
+PLAYLIST_DISCOVERY_DEFAULT_BEATPORT_ENABLED = "0"
+PLAYLIST_DISCOVERY_DEFAULT_BEATPORT_MAX_EVAL = 200
+# Seconds of the run reserved for the Beatport pass (switch on only): the Deezer
+# pass stops at ``deadline - slice`` (cursor saved, resumed next week) so the
+# Beatport pass always gets to run. <= 0 = no reserved slice.
+PLAYLIST_DISCOVERY_DEFAULT_BEATPORT_TIME_SLICE_SECONDS = 900
 
 TASK_TYPE = "discover_playlists"
 
@@ -103,6 +129,41 @@ def _auto_follow_enabled() -> bool:
         "PLAYLIST_DISCOVERY_AUTO_FOLLOW", PLAYLIST_DISCOVERY_DEFAULT_AUTO_FOLLOW
     )
     return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _beatport_enabled() -> bool:
+    raw = os.environ.get(
+        "PLAYLIST_DISCOVERY_BEATPORT_ENABLED",
+        PLAYLIST_DISCOVERY_DEFAULT_BEATPORT_ENABLED,
+    )
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _beatport_time_slice() -> int:
+    try:
+        return int(
+            os.environ.get(
+                "PLAYLIST_DISCOVERY_BEATPORT_TIME_SLICE_SECONDS",
+                str(PLAYLIST_DISCOVERY_DEFAULT_BEATPORT_TIME_SLICE_SECONDS),
+            )
+        )
+    except ValueError:
+        return PLAYLIST_DISCOVERY_DEFAULT_BEATPORT_TIME_SLICE_SECONDS
+
+
+def _beatport_max_eval() -> int:
+    try:
+        return max(
+            int(
+                os.environ.get(
+                    "PLAYLIST_DISCOVERY_BEATPORT_MAX_EVAL",
+                    str(PLAYLIST_DISCOVERY_DEFAULT_BEATPORT_MAX_EVAL),
+                )
+            ),
+            0,
+        )
+    except ValueError:
+        return PLAYLIST_DISCOVERY_DEFAULT_BEATPORT_MAX_EVAL
 
 
 def _max_auto_per_run() -> int:
@@ -176,12 +237,13 @@ def _run_discover_playlists(task, redis_client=None):
     )
     auto_follow = _auto_follow_enabled()
     max_auto = _max_auto_per_run()
+    beatport_enabled = _beatport_enabled()
 
     with Session(engine) as log_session:
         with CrawlLogger(
             log_session, task_type=TASK_TYPE, celery_task_id=task.request.id
         ) as clog:
-            stats = _new_stats(auto_follow)
+            stats = _new_stats(auto_follow, beatport_enabled)
             with Session(engine) as session:
                 try:
                     _discover(
@@ -191,6 +253,9 @@ def _run_discover_playlists(task, redis_client=None):
                         auto_follow=auto_follow,
                         max_auto=max_auto,
                         redis_client=redis_client,
+                        beatport_enabled=beatport_enabled,
+                        beatport_max_eval=_beatport_max_eval(),
+                        beatport_time_slice=_beatport_time_slice(),
                     )
                 except SoftTimeLimitExceeded:
                     # The signal reached the task despite the deadline guard: every
@@ -213,8 +278,8 @@ def _run_discover_playlists(task, redis_client=None):
     return stats
 
 
-def _new_stats(auto_follow: bool) -> dict:
-    return {
+def _new_stats(auto_follow: bool, beatport_enabled: bool = False) -> dict:
+    stats = {
         "enumerated_deezer": 0,
         "enumerated_tidal": 0,
         "evaluated": 0,
@@ -232,20 +297,52 @@ def _new_stats(auto_follow: bool) -> dict:
         "deezer_cursor_start": None,
         "deezer_cursor_end": None,
         "auto_follow_enabled": auto_follow,
+        "beatport_enabled": beatport_enabled,
     }
+    if beatport_enabled:
+        # Switch off: only the key above is added (the run is otherwise unchanged).
+        stats.update(
+            {
+                "enumerated_beatport": 0,
+                "evaluated_beatport": 0,
+                "beatport_stop": False,
+                "skipped_stale_beatport": 0,
+                "deezer_sliced": False,
+            }
+        )
+    return stats
 
 
 class _DeadlineHit(Exception):
     """Internal control flow: the AV9 deadline was reached, stop the run."""
 
 
+class _PassDeadlineHit(Exception):
+    """Internal control flow: a pass-level (earlier) deadline was reached — stop
+    that pass only, the run goes on (the Deezer pass leaving the Beatport slice)."""
+
+
 def _discover(
-    session, stats, *, deadline, auto_follow, max_auto, now=None, redis_client=None
+    session,
+    stats,
+    *,
+    deadline,
+    auto_follow,
+    max_auto,
+    now=None,
+    redis_client=None,
+    beatport_enabled=False,
+    beatport_max_eval=PLAYLIST_DISCOVERY_DEFAULT_BEATPORT_MAX_EVAL,
+    beatport_time_slice=PLAYLIST_DISCOVERY_DEFAULT_BEATPORT_TIME_SLICE_SECONDS,
 ):
     """Core of the run, on a sync ``Session`` (injectable in tests).
 
     ``redis_client`` holds the Deezer resume cursor (``None`` = no cursor: the
-    Deezer pass starts at 0 and nothing is written).
+    Deezer pass starts at 0 and nothing is written) and the Beatport genre-list
+    cache. ``beatport_enabled`` False = no Beatport work at all (``stats`` then
+    comes from ``_new_stats(..., beatport_enabled=False)``) and the Deezer pass
+    keeps the run deadline; True with ``beatport_time_slice`` > 0 = the Deezer
+    pass stops ``beatport_time_slice`` seconds before the run deadline.
 
     Mutates ``stats`` in place (so a soft-limit interruption still reports the
     progress made) and returns it.
@@ -266,6 +363,14 @@ def _discover(
         "album_cache": {},
         "tidal_session": None,
         "tidal_tried": False,
+        "beatport_enabled": beatport_enabled,
+        "beatport_max_eval": beatport_max_eval,
+        # Earlier deadline of the Deezer pass only (None = the run deadline).
+        "deezer_deadline": (
+            deadline - beatport_time_slice
+            if beatport_enabled and beatport_time_slice > 0
+            else None
+        ),
     }
 
     def tidal_session():
@@ -287,6 +392,8 @@ def _discover(
     def fetch(source, external_id):
         if source == "deezer":
             return pd.evaluate_deezer_playlist(external_id, ctx["album_cache"])
+        if source == "beatport":
+            return pd.evaluate_beatport_playlist(external_id)
         tsession = tidal_session()
         if tsession is None:
             return None
@@ -317,7 +424,8 @@ def _discover(
             stats["enumerated_tidal"] = len(tidal_ids)
             _discovery_pass(session, stats, ctx, fetch, sc, "tidal", tidal_ids, skip)
 
-        # c. Deezer pass LAST (long), resumed from the Redis cursor.
+        # c. Deezer pass (long), resumed from the Redis cursor — last of the
+        # pre-C15 sources, only the opt-in Beatport pass comes after it.
         if not stats["deezer_quota_stop"]:
             try:
                 deezer_ids = pd.enumerate_deezer_candidates()
@@ -341,6 +449,11 @@ def _discover(
                 _deezer_pass(
                     session, stats, ctx, fetch, sc, deezer_ids, skip, redis_client
                 )
+
+        # d. Beatport pass (switch on) AFTER Deezer: it never starves the existing
+        # sources; a run cut by the deadline above never reaches it.
+        if ctx["beatport_enabled"] and not stats["beatport_stop"]:
+            _beatport_pass(session, stats, ctx, fetch, sc, skip, redis_client)
     except _DeadlineHit:
         stats["deadline_hit"] = True
         logger.warning(
@@ -362,9 +475,60 @@ def _soft_limit_type():
     return SoftTimeLimitExceeded
 
 
-def _check_deadline(ctx):
-    if time.monotonic() >= ctx["deadline"]:
+def _beatport_stop_types():
+    """Run-wide Beatport stops: the raw ``BeatportStopError`` (enumeration, genre
+    list) and its playlist-level translation ``BeatportUnavailableError``."""
+    from workers.async_http import BeatportStopError
+    from workers.source_clients import BeatportUnavailableError
+
+    return (BeatportStopError, BeatportUnavailableError)
+
+
+def _beatport_budget_left(stats, ctx) -> bool:
+    return stats["evaluated_beatport"] < ctx["beatport_max_eval"]
+
+
+def _beatport_pass(session, stats, ctx, fetch, sc, skip, redis_client):
+    """Beatport curation discovery: relevant genres → their curation playlists
+    (newest first) → evaluated + persisted like Deezer/Tidal. A run-wide stop
+    ends the Beatport work only."""
+    from workers import beatport_curation as bc
+    from workers import playlist_discovery as pd
+
+    if not _beatport_budget_left(stats, ctx):
+        return
+    try:
+        genres = bc.relevant_beatport_genres(session, redis_client=redis_client)
+        ids, skipped_stale = pd.enumerate_beatport_candidates(
+            [gid for gid, _name in genres], now=ctx["now"]
+        )
+    except _beatport_stop_types() as e:
+        logger.warning(
+            "discover_playlists: Beatport unavailable during enumeration (%s), "
+            "Beatport pass stopped",
+            getattr(e, "reason", e),
+        )
+        stats["beatport_stop"] = True
+        return
+    except _soft_limit_type():
+        raise
+    except Exception:
+        logger.exception("discover_playlists: Beatport enumeration failed")
+        stats["errors"] += 1
+        return
+    stats["enumerated_beatport"] = len(ids)
+    stats["skipped_stale_beatport"] = skipped_stale
+    _discovery_pass(session, stats, ctx, fetch, sc, "beatport", ids, skip)
+
+
+def _check_deadline(ctx, pass_deadline=None):
+    """Run deadline → ``_DeadlineHit`` (stops the run); an optional earlier
+    ``pass_deadline`` → ``_PassDeadlineHit`` (stops the calling pass only)."""
+    now = time.monotonic()
+    if now >= ctx["deadline"]:
         raise _DeadlineHit()
+    if pass_deadline is not None and now >= pass_deadline:
+        raise _PassDeadlineHit()
 
 
 def _load_skip_set(session) -> set:
@@ -471,21 +635,45 @@ def _deezer_pass(session, stats, ctx, fetch, sc, ids, skip, redis_client):
 
     try:
         _discovery_pass(
-            session, stats, ctx, fetch, sc, "deezer", rotated, skip, progress
+            session,
+            stats,
+            ctx,
+            fetch,
+            sc,
+            "deezer",
+            rotated,
+            skip,
+            progress,
+            pass_deadline=ctx.get("deezer_deadline"),
         )
     except (_DeadlineHit, _soft_limit_type()):
         stats["deezer_cursor_end"] = _reached()
         _write_deezer_cursor(redis_client, stats["deezer_cursor_end"])
         raise
+    except _PassDeadlineHit:
+        # The Beatport slice starts: stop exactly like on the run deadline
+        # (cursor at the playlist not processed yet), but let the run go on.
+        logger.warning(
+            "discover_playlists: Deezer pass stopped to leave the Beatport time "
+            "slice (cursor saved, next run resumes)"
+        )
+        stats["deezer_sliced"] = True
+        stats["deezer_cursor_end"] = _reached()
+        _write_deezer_cursor(redis_client, stats["deezer_cursor_end"])
+        return
     stats["deezer_cursor_end"] = _reached() if stats["deezer_quota_stop"] else 0
     _write_deezer_cursor(redis_client, stats["deezer_cursor_end"])
 
 
-def _discovery_pass(session, stats, ctx, fetch, sc, source, ids, skip, progress=None):
+def _discovery_pass(
+    session, stats, ctx, fetch, sc, source, ids, skip, progress=None,
+    pass_deadline=None,
+):
     """Evaluate + persist each discovered playlist of one source.
 
     ``progress`` (optional dict) receives the index of the playlist being
-    handled, so a caller can tell where the pass stopped.
+    handled, so a caller can tell where the pass stopped. ``pass_deadline``
+    (optional, monotonic) stops this pass only (``_PassDeadlineHit``).
     """
     for index, external_id in enumerate(ids):
         if progress is not None:
@@ -495,8 +683,16 @@ def _discovery_pass(session, stats, ctx, fetch, sc, source, ids, skip, progress=
             continue
         if source == "deezer" and stats["deezer_quota_stop"]:
             break
-        _check_deadline(ctx)
+        if source == "beatport" and (
+            stats["beatport_stop"] or not _beatport_budget_left(stats, ctx)
+        ):
+            break
+        _check_deadline(ctx, pass_deadline)
         try:
+            if source == "beatport":
+                # Counted per attempt: the cap bounds the API calls, not the
+                # successes.
+                stats["evaluated_beatport"] += 1
             sample = fetch(source, external_id)
             if sample is None:  # Tidal session unavailable
                 break
@@ -515,6 +711,16 @@ def _discovery_pass(session, stats, ctx, fetch, sc, source, ids, skip, progress=
                 external_id,
             )
             stats["deezer_quota_stop"] = True
+            break
+        except _beatport_stop_types() as e:
+            session.rollback()
+            logger.warning(
+                "discover_playlists: Beatport unavailable (%s) on %s, Beatport "
+                "pass stopped",
+                getattr(e, "reason", e),
+                external_id,
+            )
+            stats["beatport_stop"] = True
             break
         except _soft_limit_type():
             raise
@@ -635,15 +841,24 @@ def _reevaluate_auto(session, stats, ctx, fetch, sc):
         .order_by(WatchedEntity.id)
     ).all()
 
+    sources = ("deezer", "tidal")
+    if ctx.get("beatport_enabled"):
+        sources += ("beatport",)
     for entity_id, source, external_id in rows:
-        if source not in ("deezer", "tidal"):
+        if source not in sources:
             continue
         if source == "deezer" and stats["deezer_quota_stop"]:
             continue
         if source == "tidal" and stats["tidal_unavailable"]:
             continue
+        if source == "beatport" and (
+            stats["beatport_stop"] or not _beatport_budget_left(stats, ctx)
+        ):
+            continue
         _check_deadline(ctx)
         try:
+            if source == "beatport":
+                stats["evaluated_beatport"] += 1
             sample = fetch(source, str(external_id))
             if sample is None:  # Tidal session unavailable
                 continue
@@ -680,6 +895,15 @@ def _reevaluate_auto(session, stats, ctx, fetch, sc):
                 external_id,
             )
             stats["deezer_quota_stop"] = True
+        except _beatport_stop_types() as e:
+            session.rollback()
+            logger.warning(
+                "discover_playlists: Beatport unavailable (%s) re-evaluating %s, "
+                "Beatport work stopped",
+                getattr(e, "reason", e),
+                external_id,
+            )
+            stats["beatport_stop"] = True
         except _soft_limit_type():
             raise
         except Exception:

@@ -32,4 +32,9 @@ defineProps({
   background: var(--pos-soft);
   color: var(--pos-ink);
 }
+.src-badge.beatport {
+  background: var(--surface-3);
+  color: var(--chart-beatport);
+  border: 1px solid var(--chart-beatport-soft);
+}
 </style>
