@@ -65,6 +65,12 @@ AUTO_MIN_RELEVANCE = _env_float("AUTO_MIN_RELEVANCE", 0.5)
 AUTO_MIN_MATCHED = _env_int("AUTO_MIN_MATCHED", 10)
 CANDIDATE_MIN_FRESHNESS = _env_float("CANDIDATE_MIN_FRESHNESS", 0.5)
 CANDIDATE_MIN_RELEVANCE = _env_float("CANDIDATE_MIN_RELEVANCE", 0.25)
+# A candidate's relevance must rest on at least this many genre-bearing catalog
+# matches: below it the ratio is noise (first admin triage, 2026-12-06: every
+# kept playlist had >= 12, two thirds of the dismissed ones had < 10 — seasonal
+# or off-profile playlists scoring 1.00 on 5 tracks). Unknown relevance is
+# never proposed either.
+CANDIDATE_MIN_WITH_GENRES = _env_int("CANDIDATE_MIN_WITH_GENRES", 10)
 
 # --- candidate ranking score ---
 # Relevance factor used when the relevance is unknown (too few matches): a
@@ -220,9 +226,11 @@ def decide(freshness_info: dict, relevance_info: dict, fans: int | None) -> str:
       ``AUTO_MIN_RELEVANCE`` AND with_genres >= ``AUTO_MIN_MATCHED`` (the
       genre-bearing matches the relevance was actually computed on, not the raw
       ``matched`` count);
-    * ``candidate`` when freshness >= ``CANDIDATE_MIN_FRESHNESS`` AND (relevance
-      unknown OR relevance >= ``CANDIDATE_MIN_RELEVANCE``);
-    * ``ignore`` otherwise.
+    * ``candidate`` when freshness >= ``CANDIDATE_MIN_FRESHNESS`` AND relevance
+      is known AND relevance >= ``CANDIDATE_MIN_RELEVANCE`` AND with_genres >=
+      ``CANDIDATE_MIN_WITH_GENRES``;
+    * ``ignore`` otherwise — including an unknown relevance (too few matches to
+      judge the playlist against the Diggy profile).
 
     ``fans`` does not gate the decision (it only ranks candidates, see
     :func:`score`); it is part of the signature so a later gate stays local.
@@ -239,8 +247,11 @@ def decide(freshness_info: dict, relevance_info: dict, fans: int | None) -> str:
         and with_genres >= AUTO_MIN_MATCHED
     ):
         return "auto"
-    if freshness >= CANDIDATE_MIN_FRESHNESS and (
-        relevance is None or relevance >= CANDIDATE_MIN_RELEVANCE
+    if (
+        freshness >= CANDIDATE_MIN_FRESHNESS
+        and relevance is not None
+        and relevance >= CANDIDATE_MIN_RELEVANCE
+        and with_genres >= CANDIDATE_MIN_WITH_GENRES
     ):
         return "candidate"
     return "ignore"

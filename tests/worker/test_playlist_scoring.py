@@ -180,12 +180,18 @@ class TestDecide:
         assert decide(_fresh(5, 0.8), _rel(10, 0.5), 0) == "auto"
 
     def test_auto_requires_with_genres(self):
-        assert decide(_fresh(5, 0.8), _rel(9, 0.9), 0) == "candidate"
+        # 9 genre-bearing matches: under both the auto and the candidate floor.
+        assert decide(_fresh(5, 0.8), _rel(9, 0.9), 0) == "ignore"
 
     def test_auto_boundary_on_with_genres_not_matched(self):
-        # 50 matched but only 9 genre-bearing → not auto; 10 → auto.
-        assert decide(_fresh(5, 0.9), _rel(9, 0.9, matched=50), 0) == "candidate"
+        # 50 matched but only 9 genre-bearing → nothing; 10 → auto.
+        assert decide(_fresh(5, 0.9), _rel(9, 0.9, matched=50), 0) == "ignore"
         assert decide(_fresh(5, 0.9), _rel(10, 0.9, matched=50), 0) == "auto"
+
+    def test_auto_with_genres_floor_above_candidate_floor(self, monkeypatch):
+        # When the auto floor is stricter, the gap in between stays a candidate.
+        monkeypatch.setattr(ps, "AUTO_MIN_MATCHED", 20)
+        assert decide(_fresh(5, 0.9), _rel(15, 0.9), 0) == "candidate"
 
     def test_auto_requires_freshness(self):
         assert decide(_fresh(5, 0.79), _rel(50, 0.9), 0) == "candidate"
@@ -193,11 +199,24 @@ class TestDecide:
     def test_auto_requires_relevance(self):
         assert decide(_fresh(5, 0.9), _rel(50, 0.49), 0) == "candidate"
 
-    def test_auto_requires_known_relevance(self):
-        assert decide(_fresh(5, 0.9), _rel(3, None), 0) == "candidate"
+    def test_unknown_relevance_is_ignored(self):
+        # Too few matches to judge against the profile → never proposed.
+        assert decide(_fresh(5, 0.9), _rel(3, None), 0) == "ignore"
+        assert decide(_fresh(30, 1.0), _rel(0, None, matched=0), 10**6) == "ignore"
 
     def test_candidate_at_boundaries(self):
         assert decide(_fresh(5, 0.5), _rel(50, 0.25), 0) == "candidate"
+        assert decide(_fresh(5, 0.5), _rel(10, 0.25), 0) == "candidate"
+
+    def test_candidate_requires_with_genres(self):
+        # A perfect ratio on 9 genre-bearing tracks is noise (e.g. a seasonal
+        # playlist at relevance 1.00 on 5 tracks).
+        assert decide(_fresh(5, 0.6), _rel(9, 1.0), 0) == "ignore"
+        assert decide(_fresh(5, 0.6), _rel(9, 1.0, matched=40), 0) == "ignore"
+
+    def test_candidate_with_genres_floor_is_env_tunable(self, monkeypatch):
+        monkeypatch.setattr(ps, "CANDIDATE_MIN_WITH_GENRES", 5)
+        assert decide(_fresh(5, 0.6), _rel(5, 1.0), 0) == "candidate"
 
     def test_candidate_freshness_below_floor(self):
         assert decide(_fresh(5, 0.49), _rel(50, 1.0), 0) == "ignore"

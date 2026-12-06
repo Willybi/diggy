@@ -139,7 +139,8 @@ PROFILE = {"techno"}
 
 
 def _sample(source, external_id, kind, title="PL"):
-    """kind: 'auto' (fresh + relevant), 'candidate' (fresh, relevance unknown),
+    """kind: 'auto' (fresh + relevant), 'candidate' (fresh, relevance known but
+    under the auto floor: 5 techno out of 12 genre-bearing tracks ≈ 0.42),
     'low' (no recent adds → ignore / low evaluation)."""
     from workers.playlist_scoring import PlaylistSample, SampleTrack
 
@@ -149,7 +150,11 @@ def _sample(source, external_id, kind, title="PL"):
             added = NOW - timedelta(days=2)
             tracks.append(
                 SampleTrack(
-                    isrc=(f"{external_id}ISRC{i:02d}" if kind == "auto" else None),
+                    isrc=(
+                        f"{external_id}ISRC{i:02d}"
+                        if kind == "auto"
+                        else f"{external_id}CAND{i:02d}"
+                    ),
                     added_at=added,
                     release_date=added.date() - timedelta(days=5),
                 )
@@ -206,11 +211,20 @@ class _Net:
 
         monkeypatch.setattr(sc, "_get_tidal_session", _session)
         monkeypatch.setattr(ps, "load_genre_profile", lambda session, now=None: PROFILE)
-        # Every "auto" ISRC is a techno track of the catalog; others unknown.
+        # Every "auto" ISRC is a techno track of the catalog; a "candidate"
+        # playlist has 5 techno + 7 jazz tracks (known relevance under the
+        # auto floor); others unknown.
+        def _genres(isrc):
+            if "ISRC" in isrc:
+                return ["techno"]
+            return ["techno"] if int(isrc[-2:]) < 5 else ["jazz"]
+
         monkeypatch.setattr(
             ps,
             "load_catalog_genres_by_isrc",
-            lambda session, isrcs: {i: ["techno"] for i in isrcs if "ISRC" in i},
+            lambda session, isrcs: {
+                i.upper(): _genres(i) for i in isrcs if "ISRC" in i or "CAND" in i
+            },
         )
 
 
