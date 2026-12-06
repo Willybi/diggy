@@ -2101,14 +2101,14 @@ Invariants : pas d'autoretry, E1 preserve (jamais de `_mark_searched` sur un out
 
 **Priorite : BAS** (perf, aucune corruption ; cout qui croit avec le catalog)
 **Estimation : <0,5 jour**
-**Statut : LIVRE 2026-11-14 (756d003) — AV14-01 fait (integrity/coverage recalcules toutes les `SNAPSHOT_HEAVY_INTERVAL_HOURS`=6 h, recopies entre deux calculs, cle `heavy_computed_at`) ; complete 2026-12-05 (283c656, deploye, /deploy_verify SAIN) : les 2 requetes reecrites (divergence = jointure puis `row_number()`, couverture = `IN` non correles), mesure prod 13,4 s → 2,6 s et 4,8 s → 2,7 s ; reste AV14-02 (lire la duree Sentry au 1er calcul post-deploy puis resolve, ou mute `untilEscalating` si toujours > seuil ~1 s)**
+**Statut : LIVRE 2026-11-14 (756d003) — AV14-01 fait (integrity/coverage recalcules toutes les `SNAPSHOT_HEAVY_INTERVAL_HOURS`=6 h, recopies entre deux calculs, cle `heavy_computed_at`) ; complete 2026-12-05 (283c656, deploye, /deploy_verify SAIN) : les 2 requetes reecrites (divergence = jointure puis `row_number()`, couverture = `IN` non correles), mesure prod 13,4 s → 2,6 s et 4,8 s → 2,7 s ; AV14-02 fait 2026-12-06 (1V/1T resolues) — TERMINE**
 
 Source : issues Sentry prod DIGGY-APP-1V + DIGGY-APP-1T (`Slow DB Query`, culprit `workers.tasks.snapshot_backlogs`, ~155 events/mois chacune). Dashboard : https://diggy-music.sentry.io/issues/DIGGY-APP-1V
 
 Constat : depuis OBS (2026-09-15) le payload horaire porte `integrity` + `coverage`, calcules par des scans du `catalog` complet (`workers/tasks/monitoring.py:189-225` : divergence plat/M2M, couverture par dimension). Le catalog depasse 1M de lignes → requetes lentes chaque heure, croissance lineaire.
 
 - [x] **AV14-01** (LIVRE 2026-11-14, 756d003 ; verifie en prod 2026-12-03 : `heavy_computed_at` present dans le snapshot) : alleger — recalculer `integrity`/`coverage` toutes les N heures en reutilisant la derniere valeur du payload entre deux calculs (les lecteurs sont deja defensifs), ou materialiser les compteurs.
-- [ ] **AV14-02** : `resolve` DIGGY-APP-1V/1T apres deploy + /deploy_verify SAIN.
+- [x] **AV14-02** (FAIT 2026-12-06) : `resolve` DIGGY-APP-1V/1T apres deploy + /deploy_verify SAIN — 1er calcul post-deploy mesure en prod 18,5 s → 9,0 s (divergence) et 5,8 s → 3,0 s (couverture), aucun Slow DB Query leve depuis le 2026-12-04.
 
 ---
 
