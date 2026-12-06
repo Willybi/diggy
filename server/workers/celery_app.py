@@ -3,7 +3,12 @@ import os
 
 from celery import Celery
 from celery.schedules import crontab
-from celery.signals import celeryd_init, setup_logging, task_failure
+from celery.signals import (
+    celeryd_init,
+    setup_logging,
+    task_failure,
+    worker_shutting_down,
+)
 from workers.beatport_drain import BEATPORT_DRAIN_BATCH_SIZE
 
 logger = logging.getLogger(__name__)
@@ -57,6 +62,22 @@ def configure_worker_logging(**kwargs):
 
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
+
+
+@worker_shutting_down.connect
+def flag_worker_shutdown(sender=None, **kwargs):
+    """Warm shutdown (deploy SIGTERM): tell this node's running drains to stop
+    before their next batch instead of being SIGKILLed at the end of the grace
+    period (see workers/shutdown.py). Runs in the master; never raises."""
+    try:
+        import redis as redis_lib
+        from workers.shutdown import mark_shutting_down
+
+        client = redis_lib.from_url(REDIS_URL, socket_timeout=2)
+        if mark_shutting_down(client, sender):
+            logger.warning("worker %s shutting down: drains will stop cleanly", sender)
+    except Exception:
+        logger.warning("could not flag the shutdown of %s", sender)
 
 # Configurable via env vars with sensible defaults
 WORKER_CONCURRENCY = int(os.environ.get("CELERY_WORKER_CONCURRENCY", "4"))

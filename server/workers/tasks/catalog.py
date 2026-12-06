@@ -268,6 +268,14 @@ def _run_enrich_catalog(task):
             # on the entries it never reached (not an E1 attempt).
             deadline = time.monotonic() + DEEZER_SOFT_TIME_LIMIT - DEADLINE_MARGIN
             deadline_hit = False
+            # Graceful stop on worker shutdown (deploy): checked before each
+            # batch like the deadline, see workers/shutdown.py.
+            from workers.shutdown import make_shutdown_check
+
+            stop_requested = make_shutdown_check(
+                getattr(task.request, "hostname", None)
+            )
+            shutdown_hit = False
 
             # Hoisted so a SoftTimeLimitExceeded mid-run still yields the work
             # committed so far (each 100-batch is committed before the next).
@@ -286,7 +294,7 @@ def _run_enrich_catalog(task):
             }
 
             async def _async_enrich():
-                nonlocal deadline_hit
+                nonlocal deadline_hit, shutdown_hit
 
                 from datetime import datetime, timezone
 
@@ -321,6 +329,15 @@ def _run_enrich_catalog(task):
                         progress["total"] = len(entries)
 
                         for i in range(0, len(entries), 100):
+                            if stop_requested():
+                                shutdown_hit = True
+                                logger.warning(
+                                    "enrich_catalog: worker shutting down; "
+                                    "stopping before next batch, partial "
+                                    "stats: %s",
+                                    progress,
+                                )
+                                break
                             if time.monotonic() >= deadline:
                                 deadline_hit = True
                                 logger.warning(
@@ -384,6 +401,7 @@ def _run_enrich_catalog(task):
             # Observability (AV9): a deadline exit is a SUCCESS with partial
             # work, distinguishable from a full run in crawl_logs.
             progress["deadline_hit"] = deadline_hit
+            progress["shutdown_hit"] = shutdown_hit
             clog.set_stats(progress)
             # E3 L3 — a run that mostly failed is "degraded", not "success".
             reason = silent_failure_reason(
@@ -466,6 +484,16 @@ def _run_enrich_catalog_beatport(task, batch_size: int, *, genre_only: bool = Fa
                 time.monotonic() + BEATPORT_SOFT_TIME_LIMIT - BEATPORT_DEADLINE_MARGIN
             )
             deadline_hit = False
+            # Graceful stop on worker shutdown (deploy): checked before each
+            # batch like the deadline, see workers/shutdown.py. Without it a
+            # deploy SIGKILLed the run (~50 min at 700/run) and its orphaned
+            # lock skipped the next hourly run.
+            from workers.shutdown import make_shutdown_check
+
+            stop_requested = make_shutdown_check(
+                getattr(task.request, "hostname", None)
+            )
+            shutdown_hit = False
 
             # Hoisted so a SoftTimeLimitExceeded mid-run still yields the work
             # committed so far (each 50-batch is committed before the next).
@@ -482,7 +510,7 @@ def _run_enrich_catalog_beatport(task, batch_size: int, *, genre_only: bool = Fa
             aborted_reason = None
 
             async def _async_enrich():
-                nonlocal deadline_hit, aborted_reason
+                nonlocal deadline_hit, aborted_reason, shutdown_hit
 
                 from datetime import datetime, timezone
 
@@ -512,6 +540,15 @@ def _run_enrich_catalog_beatport(task, batch_size: int, *, genre_only: bool = Fa
                         progress["total"] = len(entries)
 
                         for i in range(0, len(entries), 50):
+                            if stop_requested():
+                                shutdown_hit = True
+                                logger.warning(
+                                    "enrich_catalog_beatport: worker shutting "
+                                    "down; stopping before next batch, "
+                                    "partial stats: %s",
+                                    progress,
+                                )
+                                break
                             if time.monotonic() >= deadline:
                                 deadline_hit = True
                                 logger.warning(
@@ -596,6 +633,7 @@ def _run_enrich_catalog_beatport(task, batch_size: int, *, genre_only: bool = Fa
             # Observability (AV9): a deadline exit is a SUCCESS with partial
             # work, distinguishable from a full run in crawl_logs.
             result["deadline_hit"] = deadline_hit
+            result["shutdown_hit"] = shutdown_hit
             result["aborted_reason"] = aborted_reason
             # Recorded in crawl_logs so a genre-classify run is distinguishable
             # from a normal drain in monitoring (A3-01 observability).

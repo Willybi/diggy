@@ -136,6 +136,14 @@ def _run_analyze_bpm_previews(task, batch_size: int):
                 time.monotonic() + ANALYSIS_BPM_SOFT_TIME_LIMIT - DEADLINE_MARGIN
             )
             deadline_hit = False
+            # Graceful stop on worker shutdown (deploy): checked before each
+            # batch like the deadline, see workers/shutdown.py.
+            from workers.shutdown import make_shutdown_check
+
+            stop_requested = make_shutdown_check(
+                getattr(task.request, "hostname", None)
+            )
+            shutdown_hit = False
 
             # Hoisted so a SoftTimeLimitExceeded mid-run still yields the work
             # committed so far (each 50-batch is committed before the next).
@@ -149,7 +157,7 @@ def _run_analyze_bpm_previews(task, batch_size: int):
             }
 
             async def _async_analyze():
-                nonlocal deadline_hit
+                nonlocal deadline_hit, shutdown_hit
 
                 from workers.async_http import HttpPool
                 from workers.bpm_analysis import (
@@ -167,6 +175,15 @@ def _run_analyze_bpm_previews(task, batch_size: int):
                             progress["total"] = len(entries)
 
                             for i in range(0, len(entries), 50):
+                                if stop_requested():
+                                    shutdown_hit = True
+                                    logger.warning(
+                                        "analyze_bpm_previews: worker shutting "
+                                        "down; stopping before next batch, "
+                                        "partial stats: %s",
+                                        progress,
+                                    )
+                                    break
                                 if time.monotonic() >= deadline:
                                     deadline_hit = True
                                     logger.warning(
@@ -229,6 +246,7 @@ def _run_analyze_bpm_previews(task, batch_size: int):
             # Observability (AV9): a deadline exit is a SUCCESS with partial
             # work, distinguishable from a full run in crawl_logs.
             result["deadline_hit"] = deadline_hit
+            result["shutdown_hit"] = shutdown_hit
             clog.set_stats(result)
             # E3 L3 — a run that mostly failed is "degraded", not "success".
             reason = silent_failure_reason(

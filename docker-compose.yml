@@ -195,6 +195,13 @@ services:
     # interrupts a running task) BEFORE it can reach the cgroup cap and be
     # OOM-killed silently (master survives → container never exits → no restart).
     command: celery -A workers.celery_app worker --loglevel=warning -Q enrich -c 2 --max-memory-per-child=800000
+    # A deploy/restart SIGTERMs the master (warm shutdown): it flags the node in
+    # Redis and the drains (Beatport/Deezer/BPM) stop before their next batch
+    # (workers/shutdown.py). The grace period only has to cover the batch in
+    # flight — a worst-case Beatport batch of 50 is ~300 s — instead of the
+    # 10 s default that SIGKILLed the run and orphaned its lock (next hourly
+    # run skipped). A deploy can therefore wait up to ~6 min on this service.
+    stop_grace_period: 6m
     healthcheck:
       test: ["CMD-SHELL", "celery -A workers.celery_app inspect ping -d celery@$$HOSTNAME"]
       interval: 60s

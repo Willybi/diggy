@@ -1000,3 +1000,109 @@ class TestDrainDegraded:
         bpm_mod.analyze_bpm_previews(fake_self)
 
         run_env.clog.mark_degraded.assert_not_called()
+
+
+class TestShutdownStop:
+    """Graceful stop on worker shutdown (deploy SIGTERM, workers/shutdown.py):
+    the master flags its node in Redis, the drains read the flag before each
+    batch and stop cleanly — committed work kept, lock released — instead of
+    being SIGKILLed at the end of the grace period with an orphaned lock."""
+
+    @pytest.fixture
+    def shutting_down_after_first_batch(self, fake_redis, fake_self):
+        fake_self.request.hostname = "celery@enrich-test"
+        # 1st check (before batch 1) → running, then flagged.
+        fake_redis.exists.side_effect = [0, 1, 1]
+        return fake_redis
+
+    def test_beatport_stops_before_next_batch(
+        self, catalog_mod, run_env, fake_self, shutting_down_after_first_batch,
+        monkeypatch,
+    ):
+        enrichment = _mock_enrichment(
+            monkeypatch, 150,
+            {"enriched": 7, "not_found": 1, "errors": 0, "merged": 0},
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        result = catalog_mod.enrich_catalog_beatport(fake_self)
+
+        assert enrichment.enrich_beatport_batch.await_count == 1
+        assert result["shutdown_hit"] is True
+        assert result["deadline_hit"] is False
+        assert result["enriched"] == 7
+        shutting_down_after_first_batch.exists.assert_called_with(
+            "worker:shutdown:celery@enrich-test"
+        )
+        run_env.clog.set_stats.assert_called_once_with(result)
+        shutting_down_after_first_batch.delete.assert_called_once_with(
+            "lock:enrich_beatport"
+        )
+
+    def test_deezer_stops_before_next_batch(
+        self, catalog_mod, run_env, fake_self, shutting_down_after_first_batch,
+        monkeypatch,
+    ):
+        enrichment = _mock_enrichment(
+            monkeypatch, 250, {"enriched": 9, "errors": 1, "merged": 0}
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        result = catalog_mod.enrich_catalog(fake_self)
+
+        assert enrichment.enrich_deezer_batch.await_count == 1
+        assert result["shutdown_hit"] is True
+        shutting_down_after_first_batch.delete.assert_called_once_with(
+            "lock:enrich_deezer"
+        )
+
+    def test_bpm_stops_before_next_batch(
+        self, bpm_mod, run_env, fake_self, shutting_down_after_first_batch,
+        monkeypatch,
+    ):
+        analysis = _mock_bpm_analysis(
+            monkeypatch, 150,
+            {"estimated": 5, "low_conf": 2, "no_preview": 1, "skipped": 0,
+             "errors": 0},
+        )
+        monkeypatch.setattr(bpm_mod, "time", _FakeClock(_NEVER))
+
+        result = bpm_mod.analyze_bpm_previews(fake_self)
+
+        assert analysis.analyze_bpm_batch.await_count == 1
+        assert result["shutdown_hit"] is True
+        shutting_down_after_first_batch.delete.assert_called_once_with(
+            "lock:analyze_bpm"
+        )
+
+    def test_no_flag_runs_every_batch(
+        self, catalog_mod, run_env, fake_redis, fake_self, monkeypatch
+    ):
+        fake_self.request.hostname = "celery@enrich-test"
+        fake_redis.exists.return_value = 0
+        enrichment = _mock_enrichment(
+            monkeypatch, 150,
+            {"enriched": 7, "not_found": 1, "errors": 0, "merged": 0},
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        result = catalog_mod.enrich_catalog_beatport(fake_self)
+
+        assert enrichment.enrich_beatport_batch.await_count == 3
+        assert result["shutdown_hit"] is False
+
+    def test_redis_failure_is_fail_open(
+        self, catalog_mod, run_env, fake_redis, fake_self, monkeypatch
+    ):
+        fake_self.request.hostname = "celery@enrich-test"
+        fake_redis.exists.side_effect = ConnectionError("redis down")
+        enrichment = _mock_enrichment(
+            monkeypatch, 150,
+            {"enriched": 7, "not_found": 1, "errors": 0, "merged": 0},
+        )
+        monkeypatch.setattr(catalog_mod, "time", _FakeClock(_NEVER))
+
+        result = catalog_mod.enrich_catalog_beatport(fake_self)
+
+        assert enrichment.enrich_beatport_batch.await_count == 3
+        assert result["shutdown_hit"] is False
