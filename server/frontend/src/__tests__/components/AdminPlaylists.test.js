@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 
-// AdminPlaylists (C15.0) talks to /api/admin/playlists/{candidates,auto,dismissed},
+// AdminPlaylists (C15.0, D13-L5) talks to /api/admin/playlists/{candidates,manual,auto,
+// dismissed}, POST /api/watchlist/ (add a manual playlist by URL),
 // the row actions (accept/dismiss/retire/reinstate), POST /discover and the generic
 // task poller /api/admin/tasks/{id} — all through the mocked api module (pattern:
 // AdminChannels.test.js / AdminCohort.test.js).
@@ -48,6 +49,8 @@ function autoPlaylist(over = {}) {
 function primeGet({
   candidates = [candidate()],
   candTotal = candidates.length,
+  manual = [],
+  manualTotal = manual.length,
   auto = [autoPlaylist()],
   autoTotal = auto.length,
   dismissedCandidates = [],
@@ -57,6 +60,8 @@ function primeGet({
   apiMock.get.mockImplementation((url) => {
     if (url === '/api/admin/playlists/candidates')
       return Promise.resolve({ data: { total: candTotal, items: candidates } })
+    if (url === '/api/admin/playlists/manual')
+      return Promise.resolve({ data: { total: manualTotal, items: manual } })
     if (url === '/api/admin/playlists/auto')
       return Promise.resolve({ data: { total: autoTotal, items: auto } })
     if (url === '/api/admin/playlists/dismissed')
@@ -72,6 +77,18 @@ async function mountIt() {
   return wrapper
 }
 
+// The .at-region whose title starts with `title` (count badge excluded).
+function regionByTitle(wrapper, title) {
+  return wrapper.findAll('.at-region').find(
+    (r) =>
+      r
+        .find('.at-title')
+        .text()
+        .replace(/\s*\d[\d\s]*$/, '')
+        .trim() === title,
+  )
+}
+
 const getCalls = (url) => apiMock.get.mock.calls.filter((c) => c[0] === url).length
 
 describe('AdminPlaylists', () => {
@@ -84,7 +101,7 @@ describe('AdminPlaylists', () => {
     vi.useRealTimers()
   })
 
-  it('renders the three blocks with their rows', async () => {
+  it('renders the four blocks with their rows', async () => {
     primeGet({
       dismissedCandidates: [
         candidate({ id: 12, title: 'Old Candidate', decided_at: '2026-11-20T10:00:00Z' }),
@@ -95,6 +112,7 @@ describe('AdminPlaylists', () => {
 
     const titles = wrapper.findAll('.at-title').map((t) => t.text())
     expect(titles.some((t) => t.startsWith('Candidates'))).toBe(true)
+    expect(titles.some((t) => t.startsWith('Suivies manuellement'))).toBe(true)
     expect(titles.some((t) => t.startsWith('Suivies automatiquement'))).toBe(true)
     expect(titles.some((t) => t.startsWith('Écartées'))).toBe(true)
 
@@ -191,7 +209,7 @@ describe('AdminPlaylists', () => {
     expect(getCalls('/api/admin/playlists/dismissed')).toBe(2)
   })
 
-  it('Retirer posts retire then refreshes auto and dismissed', async () => {
+  it('Retirer posts retire then refreshes manual, auto and dismissed', async () => {
     primeGet()
     const wrapper = await mountIt()
 
@@ -203,6 +221,7 @@ describe('AdminPlaylists', () => {
     await flushPromises()
 
     expect(apiMock.post).toHaveBeenCalledWith('/api/admin/playlists/21/retire')
+    expect(getCalls('/api/admin/playlists/manual')).toBe(2)
     expect(getCalls('/api/admin/playlists/auto')).toBe(2)
     expect(getCalls('/api/admin/playlists/dismissed')).toBe(2)
   })
@@ -262,25 +281,249 @@ describe('AdminPlaylists', () => {
     expect(wrapper.find('.apl-running').exists()).toBe(false)
     expect(wrapper.find('.apl-result').text()).toContain('30')
     expect(getCalls('/api/admin/playlists/candidates')).toBe(2)
+    expect(getCalls('/api/admin/playlists/manual')).toBe(2)
     expect(getCalls('/api/admin/playlists/auto')).toBe(2)
     expect(getCalls('/api/admin/playlists/dismissed')).toBe(2)
   })
 
-  it('paginates the candidates with limit/offset', async () => {
+  // D13-L5 : plus de repli « Voir plus » — la page serveur entière est rendue et le
+  // pager est visible d'emblée (remplace l'ancienne version qui dépliait d'abord).
+  it('paginates the candidates with limit/offset, without any « Voir plus »', async () => {
     const many = Array.from({ length: 6 }, (_, i) => candidate({ id: 100 + i }))
     primeGet({ candidates: many, candTotal: 120 })
     const wrapper = await mountIt()
 
-    // Repli : 5 lignes ; « Voir plus » déplie et expose le pager.
-    expect(wrapper.findAll('.apl-cand-row')).toHaveLength(5)
-    const more = wrapper.findAll('button').find((b) => b.text().includes('Voir plus'))
-    await more.trigger('click')
     expect(wrapper.findAll('.apl-cand-row')).toHaveLength(6)
+    expect(wrapper.text()).not.toContain('Voir plus')
+    expect(wrapper.text()).not.toContain('Voir moins')
 
-    const next = wrapper.findAll('button').find((b) => b.text() === 'Suivant')
+    const next = regionByTitle(wrapper, 'Candidates')
+      .findAll('button')
+      .find((b) => b.text() === 'Suivant')
     await next.trigger('click')
     await flushPromises()
     const last = apiMock.get.mock.calls.filter((c) => c[0] === '/api/admin/playlists/candidates')
     expect(last[last.length - 1][1]).toEqual({ params: { limit: 50, offset: 50 } })
+  })
+
+  it('orders the sections: Candidates → Suivies manuellement → automatiquement → Écartées', async () => {
+    primeGet()
+    const wrapper = await mountIt()
+    const titles = wrapper.findAll('.at-region .at-title').map((t) =>
+      t
+        .text()
+        .replace(/\s*\d[\d\s]*$/, '')
+        .trim(),
+    )
+    expect(titles).toEqual([
+      'Candidates',
+      'Suivies manuellement',
+      'Suivies automatiquement',
+      'Écartées',
+    ])
+  })
+
+  describe('Suivies manuellement', () => {
+    function addInput(wrapper) {
+      return wrapper.find('.apl-manual input')
+    }
+    function addButton(wrapper) {
+      return wrapper
+        .find('.apl-manual')
+        .findAll('button')
+        .find((b) => b.text() === 'Ajouter une playlist')
+    }
+
+    it('lists the manual playlists paginated server-side, sources without URL not clickable', async () => {
+      const many = Array.from({ length: 3 }, (_, i) =>
+        autoPlaylist({ id: 300 + i, origin: 'manual', title: `Manual ${i}`, signals: null }),
+      )
+      many[0].source = 'beatport'
+      primeGet({ manual: many, manualTotal: 75 })
+      const wrapper = await mountIt()
+
+      const rows = wrapper.findAll('.apl-manual-row')
+      expect(rows).toHaveLength(3)
+      expect(rows[0].find('.at-source').text()).toBe('Beatport')
+      expect(rows[0].find('a').exists()).toBe(false)
+      expect(rows[1].text()).toContain('Manual 1')
+      // Colonnes : Titres (track_count) + Dernier crawl, plus de Fraîcheur ni Série basse.
+      const region = regionByTitle(wrapper, 'Suivies manuellement')
+      expect(region.findAll('thead th').map((th) => th.text())).toEqual([
+        'Playlist',
+        'Titres',
+        'Dernier crawl',
+        '',
+      ])
+      const labels = rows[1].findAll('td').map((c) => c.attributes('data-label'))
+      expect(labels).not.toContain('Fraîcheur')
+      expect(labels).not.toContain('Série basse')
+      const tracks = rows[1].findAll('td').find((c) => c.attributes('data-label') === 'Titres')
+      expect(tracks.text()).toBe('50')
+
+      expect(region.find('.at-pager-count').text()).toBe('1 / 2')
+      await region
+        .findAll('button')
+        .find((b) => b.text() === 'Suivant')
+        .trigger('click')
+      await flushPromises()
+      const calls = apiMock.get.mock.calls.filter((c) => c[0] === '/api/admin/playlists/manual')
+      expect(calls[0][1]).toEqual({ params: { limit: 50, offset: 0 } })
+      expect(calls[calls.length - 1][1]).toEqual({ params: { limit: 50, offset: 50 } })
+    })
+
+    it('shows « — » for a manual playlist without track_count', async () => {
+      primeGet({
+        manual: [autoPlaylist({ id: 40, origin: 'manual', track_count: null, signals: null })],
+      })
+      const wrapper = await mountIt()
+      const cell = wrapper
+        .find('.apl-manual-row')
+        .findAll('td')
+        .find((c) => c.attributes('data-label') === 'Titres')
+      expect(cell.text()).toBe('—')
+    })
+
+    it('Retirer on a manual playlist posts retire then refreshes manual, auto and dismissed', async () => {
+      primeGet({ manual: [autoPlaylist({ id: 31, origin: 'manual', title: 'Mine' })] })
+      const wrapper = await mountIt()
+
+      await wrapper
+        .find('.apl-manual-row')
+        .findAll('button')
+        .find((b) => b.text() === 'Retirer')
+        .trigger('click')
+      await flushPromises()
+
+      expect(apiMock.post).toHaveBeenCalledWith('/api/admin/playlists/31/retire')
+      expect(getCalls('/api/admin/playlists/manual')).toBe(2)
+      expect(getCalls('/api/admin/playlists/auto')).toBe(2)
+      expect(getCalls('/api/admin/playlists/dismissed')).toBe(2)
+    })
+
+    it('adds a playlist by URL — POST /api/watchlist/ {external_id, source} then reloads', async () => {
+      primeGet()
+      const wrapper = await mountIt()
+
+      await addInput(wrapper).setValue('https://www.deezer.com/fr/playlist/1234567')
+      await addButton(wrapper).trigger('click')
+      await flushPromises()
+
+      expect(apiMock.post).toHaveBeenCalledWith('/api/watchlist/', {
+        external_id: '1234567',
+        source: 'deezer',
+      })
+      expect(getCalls('/api/admin/playlists/manual')).toBe(2)
+      expect(addInput(wrapper).element.value).toBe('')
+      expect(wrapper.find('.apl-add-err').exists()).toBe(false)
+    })
+
+    it('parses a Tidal URL', async () => {
+      primeGet()
+      const wrapper = await mountIt()
+      await addInput(wrapper).setValue(
+        'https://tidal.com/browse/playlist/0a1b2c3d-1111-2222-3333-444455556666',
+      )
+      await addButton(wrapper).trigger('click')
+      await flushPromises()
+      expect(apiMock.post).toHaveBeenCalledWith('/api/watchlist/', {
+        external_id: '0a1b2c3d-1111-2222-3333-444455556666',
+        source: 'tidal',
+      })
+    })
+
+    it('shows « Playlist déjà suivie » on a 409', async () => {
+      primeGet()
+      apiMock.post.mockRejectedValueOnce({
+        response: { status: 409, data: { detail: 'Playlist already watched' } },
+      })
+      const wrapper = await mountIt()
+
+      await addInput(wrapper).setValue('https://www.deezer.com/playlist/42')
+      await addButton(wrapper).trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('.apl-add-err').text()).toContain('Playlist déjà suivie')
+      expect(getCalls('/api/admin/playlists/manual')).toBe(1)
+      expect(addInput(wrapper).element.value).toBe('https://www.deezer.com/playlist/42')
+    })
+
+    it('shows the API detail on any other error', async () => {
+      primeGet()
+      apiMock.post.mockRejectedValueOnce({
+        response: { status: 422, data: { detail: 'source invalide' } },
+      })
+      const wrapper = await mountIt()
+
+      await addInput(wrapper).setValue('https://www.deezer.com/playlist/42')
+      await addButton(wrapper).trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('.apl-add-err').text()).toContain('source invalide')
+    })
+
+    it('rejects an unrecognised URL without calling the API', async () => {
+      primeGet()
+      const wrapper = await mountIt()
+
+      await addInput(wrapper).setValue('https://example.com/whatever')
+      await addButton(wrapper).trigger('click')
+      await flushPromises()
+
+      expect(apiMock.post).not.toHaveBeenCalled()
+      expect(wrapper.find('.apl-add-err').text()).toContain('URL non reconnue')
+    })
+  })
+
+  it('paginates the Écartées client-side (10 per page, no extra API call)', async () => {
+    const dismissedCandidates = Array.from({ length: 7 }, (_, i) =>
+      candidate({ id: 500 + i, title: `Cand ${i}` }),
+    )
+    const retired = Array.from({ length: 6 }, (_, i) =>
+      autoPlaylist({ id: 600 + i, title: `Ret ${i}`, watched: false }),
+    )
+    primeGet({ dismissedCandidates, retired })
+    const wrapper = await mountIt()
+
+    const region = regionByTitle(wrapper, 'Écartées')
+    expect(region.findAll('.apl-dismissed-row')).toHaveLength(10)
+    expect(region.find('.at-pager-count').text()).toBe('1 / 2')
+
+    apiMock.get.mockClear()
+    await region
+      .findAll('button')
+      .find((b) => b.text() === 'Suivant')
+      .trigger('click')
+    await flushPromises()
+
+    expect(region.findAll('.apl-dismissed-row')).toHaveLength(3)
+    expect(region.text()).toContain('Ret 5')
+    expect(region.find('.at-pager-count').text()).toBe('2 / 2')
+    expect(apiMock.get).not.toHaveBeenCalled()
+  })
+
+  it('puts the discovery in the « Jobs manuels » panel, closed by default and opened while running', async () => {
+    primeGet()
+    apiMock.post.mockResolvedValueOnce({ data: { status: 'queued', task_id: 'task-1' } })
+    const wrapper = await mountIt()
+
+    const panel = wrapper.find('details.ajp')
+    expect(panel.exists()).toBe(true)
+    expect(panel.find('.ajp-title').text()).toContain('Jobs manuels')
+    // Un seul job → pas de badge de compteur.
+    expect(panel.find('.ajp-count').exists()).toBe(false)
+    expect(panel.text()).toContain('Découverte des playlists')
+    expect(panel.element.open).toBe(false)
+    // Le panneau est le dernier bloc du composant (après les régions).
+    expect(wrapper.find('.apl-wrap').element.lastElementChild).toBe(panel.element)
+
+    await panel
+      .findAll('button')
+      .find((b) => b.text() === 'Lancer la découverte')
+      .trigger('click')
+    await flushPromises()
+
+    expect(apiMock.post).toHaveBeenCalledWith('/api/admin/playlists/discover')
+    expect(panel.element.open).toBe(true)
   })
 })

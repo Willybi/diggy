@@ -1,42 +1,10 @@
 <template>
   <section class="apl-wrap">
-    <!-- Lancer la découverte (job + poller) : dispatche la tâche Celery
-         discover_playlists et suit son avancement via /admin/tasks/{id}, puis
-         rafraîchit les trois blocs. -->
-    <div class="apl-toolbar">
-      <div class="apl-toolbar-body">
-        <h2 class="apl-toolbar-title">Découverte des playlists</h2>
-        <p class="apl-toolbar-desc">
-          Parcourt les playlists éditoriales Deezer et Tidal, mesure leur fraîcheur et leur
-          pertinence, puis propose les meilleures ici. La découverte tourne aussi chaque semaine.
-        </p>
-        <p v-if="discovering" class="apl-running">
-          <AdminIcon name="arc" :size="13" /> Découverte en cours…
-        </p>
-        <span v-else-if="discoverSkipped" class="apl-skip">
-          <AdminIcon name="arc" :size="13" /> Déjà en cours
-        </span>
-        <div v-else-if="discoverPairs.length || discoverError" class="apl-result">
-          <span v-for="(p, i) in discoverPairs" :key="i" class="apl-pair">
-            <span class="apl-num">{{ fmtInt(p.value) }}</span>
-            <span class="apl-lbl">{{ p.label }}</span>
-          </span>
-          <span v-if="discoverError" class="apl-fail">
-            <AdminIcon name="alert-triangle" :size="13" />
-            <span class="apl-fail-word">Échec</span>
-            <span class="apl-fail-msg">{{ discoverError }}</span>
-          </span>
-        </div>
-      </div>
-      <div class="apl-toolbar-action">
-        <button class="btn btn--sm btn--accent" :disabled="discovering" @click="runDiscover">
-          {{ discovering ? 'En cours…' : 'Lancer la découverte' }}
-        </button>
-      </div>
-    </div>
+    <!-- Gabarit D13 : À revoir (Candidates) → Gérer (Suivies manuellement, Suivies
+         automatiquement, Écartées) → Jobs manuels repliés (Découverte). -->
 
     <!-- Candidates : playlists découvertes en attente de décision, meilleur score
-         d'abord (l'API renvoie déjà l'ordre). -->
+         d'abord (l'API renvoie déjà l'ordre). Pagination serveur. -->
     <div class="at-region apl-region">
       <div class="at-head">
         <h2 class="at-title">
@@ -64,7 +32,7 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="c in visibleCandidates" :key="c.id" class="apl-cand-row">
+            <tr v-for="c in candidates" :key="c.id" class="apl-cand-row">
               <td data-label="Playlist" data-lead>
                 <div class="apl-title-cell">
                   <span class="at-source">{{ sourceLabel(c.source) }}</span>
@@ -119,18 +87,7 @@
         </table>
       </div>
 
-      <div v-if="candidates.length > COLLAPSED_ROWS" class="at-pager">
-        <button class="btn btn--sm apl-show-more" @click="toggleExpandedCand">
-          <AdminIcon
-            name="chevron"
-            :size="13"
-            class="apl-show-more-chev"
-            :class="{ open: expandedCand }"
-          />
-          {{ expandedCand ? 'Voir moins' : 'Voir plus' }}
-        </button>
-      </div>
-      <div v-if="expandedCand && totalCandPages > 1" class="at-pager">
+      <div v-if="totalCandPages > 1" class="at-pager">
         <button class="btn btn--sm" :disabled="candPage <= 1" @click="prevCandPage">
           Précédent
         </button>
@@ -141,8 +98,107 @@
       </div>
     </div>
 
+    <!-- Suivies manuellement : playlists ajoutées à la main (origin='manual', encore
+         surveillées). Ajout par URL → POST /api/watchlist/ (jusqu'ici curl only).
+         Pagination serveur. -->
+    <div class="at-region apl-region apl-manual">
+      <div class="at-head">
+        <h2 class="at-title">
+          Suivies manuellement
+          <span v-if="totalManual" class="at-count">{{ fmtInt(totalManual) }}</span>
+        </h2>
+      </div>
+
+      <div class="apl-add">
+        <div class="apl-add-form">
+          <input
+            v-model="addUrl"
+            class="apl-input"
+            type="text"
+            placeholder="https://www.deezer.com/playlist/…"
+            aria-label="URL de la playlist à suivre"
+            @input="addError = ''"
+            @keyup.enter="addPlaylist"
+          />
+          <button
+            class="btn btn--sm btn--accent"
+            :disabled="adding || !addUrl.trim()"
+            @click="addPlaylist"
+          >
+            {{ adding ? 'Ajout…' : 'Ajouter une playlist' }}
+          </button>
+        </div>
+        <p v-if="addError" class="apl-err apl-add-err">
+          <AdminIcon name="alert-triangle" :size="13" /> {{ addError }}
+        </p>
+      </div>
+
+      <div v-if="loadingManual" class="at-empty">Chargement…</div>
+      <div v-else-if="errorManual" class="at-empty">
+        Erreur de chargement des playlists suivies manuellement.
+      </div>
+      <div v-else-if="manualItems.length === 0" class="at-empty">
+        Aucune playlist suivie manuellement.
+      </div>
+
+      <div v-else class="at-scroll">
+        <table class="at-table">
+          <thead>
+            <tr>
+              <th>Playlist</th>
+              <th>Titres</th>
+              <th>Dernier crawl</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="p in manualItems" :key="p.id" class="apl-manual-row">
+              <td data-label="Playlist" data-lead>
+                <div class="apl-title-cell">
+                  <span class="at-source">{{ sourceLabel(p.source) }}</span>
+                  <span class="at-id">{{ p.title || p.external_id }}</span>
+                  <span v-if="p.owner" class="apl-owner">{{ p.owner }}</span>
+                </div>
+              </td>
+              <td data-label="Titres">
+                <span class="at-tech">{{ fmtCount(p.track_count) }}</span>
+              </td>
+              <td data-label="Dernier crawl">
+                <span class="at-tech">{{ fmtDate(p.last_crawled_at) || '—' }}</span>
+              </td>
+              <td data-act>
+                <div class="apl-actions">
+                  <button class="btn btn--sm" :disabled="busy[plKey(p)]" @click="retirePlaylist(p)">
+                    {{ busy[plKey(p)] ? 'Retrait…' : 'Retirer' }}
+                  </button>
+                </div>
+                <p v-if="rowError[plKey(p)]" class="apl-err">
+                  <AdminIcon name="alert-triangle" :size="13" /> {{ rowError[plKey(p)] }}
+                </p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div v-if="totalManualPages > 1" class="at-pager">
+        <button class="btn btn--sm" :disabled="manualPage <= 1" @click="prevManualPage">
+          Précédent
+        </button>
+        <span class="at-pager-count">{{ manualPage }} / {{ totalManualPages }}</span>
+        <button
+          class="btn btn--sm"
+          :disabled="manualPage >= totalManualPages"
+          @click="nextManualPage"
+        >
+          Suivant
+        </button>
+      </div>
+    </div>
+
     <!-- Suivies automatiquement : playlists que la découverte suit d'office
-         (origin='auto', encore surveillées), avec leur série de semaines basses. -->
+         (origin='auto', encore surveillées), avec leur série de semaines basses.
+         Pagination serveur. -->
     <div class="at-region apl-region">
       <div class="at-head">
         <h2 class="at-title">
@@ -169,7 +225,7 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="p in visibleAuto" :key="p.id" class="apl-auto-row">
+            <tr v-for="p in autoItems" :key="p.id" class="apl-auto-row">
               <td data-label="Playlist" data-lead>
                 <div class="apl-title-cell">
                   <span class="at-source">{{ sourceLabel(p.source) }}</span>
@@ -208,18 +264,7 @@
         </table>
       </div>
 
-      <div v-if="autoItems.length > COLLAPSED_ROWS" class="at-pager">
-        <button class="btn btn--sm apl-show-more" @click="toggleExpandedAuto">
-          <AdminIcon
-            name="chevron"
-            :size="13"
-            class="apl-show-more-chev"
-            :class="{ open: expandedAuto }"
-          />
-          {{ expandedAuto ? 'Voir moins' : 'Voir plus' }}
-        </button>
-      </div>
-      <div v-if="expandedAuto && totalAutoPages > 1" class="at-pager">
+      <div v-if="totalAutoPages > 1" class="at-pager">
         <button class="btn btn--sm" :disabled="autoPage <= 1" @click="prevAutoPage">
           Précédent
         </button>
@@ -231,8 +276,9 @@
     </div>
 
     <!-- Écartées : candidates écartées + playlists retirées (toutes origines),
-         chacune réintégrable via l'endpoint de son type. -->
-    <div class="at-region apl-region">
+         chacune réintégrable via l'endpoint de son type. L'API renvoie TOUT →
+         pagination côté client (aucun nouvel appel). -->
+    <div class="at-region apl-region apl-dismissed">
       <div class="at-head">
         <h2 class="at-title">
           Écartées
@@ -257,7 +303,7 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="d in visibleDismissed" :key="d.key" class="apl-dismissed-row">
+            <tr v-for="d in dismissedPager.items.value" :key="d.key" class="apl-dismissed-row">
               <td data-label="Playlist" data-lead>
                 <div class="apl-title-cell">
                   <span class="at-source">{{ sourceLabel(d.item.source) }}</span>
@@ -288,18 +334,64 @@
         </table>
       </div>
 
-      <div v-if="dismissedRows.length > COLLAPSED_ROWS" class="at-pager">
-        <button class="btn btn--sm apl-show-more" @click="toggleExpandedDismissed">
-          <AdminIcon
-            name="chevron"
-            :size="13"
-            class="apl-show-more-chev"
-            :class="{ open: expandedDismissed }"
-          />
-          {{ expandedDismissed ? 'Voir moins' : 'Voir plus' }}
+      <div v-if="dismissedPager.totalPages.value > 1" class="at-pager">
+        <button
+          class="btn btn--sm"
+          :disabled="dismissedPager.page.value <= 1"
+          @click="dismissedPager.prev"
+        >
+          Précédent
+        </button>
+        <span class="at-pager-count"
+          >{{ dismissedPager.page.value }} / {{ dismissedPager.totalPages.value }}</span
+        >
+        <button
+          class="btn btn--sm"
+          :disabled="dismissedPager.page.value >= dismissedPager.totalPages.value"
+          @click="dismissedPager.next"
+        >
+          Suivant
         </button>
       </div>
     </div>
+
+    <!-- Lancer la découverte (job + poller) dans le panneau « Jobs manuels » (D13),
+         en bas : ouvert d'office pendant un run. Dispatche la tâche Celery
+         discover_playlists, suit son avancement via /admin/tasks/{id}, puis
+         rafraîchit les blocs. -->
+    <AdminJobsPanel :open="discovering">
+      <div class="apl-toolbar">
+        <div class="apl-toolbar-body">
+          <h3 class="apl-toolbar-title">Découverte des playlists</h3>
+          <p class="apl-toolbar-desc">
+            Parcourt les playlists éditoriales Deezer et Tidal, mesure leur fraîcheur et leur
+            pertinence, puis propose les meilleures ici. La découverte tourne aussi chaque semaine.
+          </p>
+          <p v-if="discovering" class="apl-running">
+            <AdminIcon name="arc" :size="13" /> Découverte en cours…
+          </p>
+          <span v-else-if="discoverSkipped" class="apl-skip">
+            <AdminIcon name="arc" :size="13" /> Déjà en cours
+          </span>
+          <div v-else-if="discoverPairs.length || discoverError" class="apl-result">
+            <span v-for="(p, i) in discoverPairs" :key="i" class="apl-pair">
+              <span class="apl-num">{{ fmtInt(p.value) }}</span>
+              <span class="apl-lbl">{{ p.label }}</span>
+            </span>
+            <span v-if="discoverError" class="apl-fail">
+              <AdminIcon name="alert-triangle" :size="13" />
+              <span class="apl-fail-word">Échec</span>
+              <span class="apl-fail-msg">{{ discoverError }}</span>
+            </span>
+          </div>
+        </div>
+        <div class="apl-toolbar-action">
+          <button class="btn btn--sm btn--accent" :disabled="discovering" @click="runDiscover">
+            {{ discovering ? 'En cours…' : 'Lancer la découverte' }}
+          </button>
+        </div>
+      </div>
+    </AdminJobsPanel>
   </section>
 </template>
 
@@ -308,15 +400,20 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import api from '../../utils/api.js'
 import { useTaskPoll } from '../../composables/useTaskPoll.js'
 import AdminIcon from './AdminIcon.vue'
+import AdminJobsPanel from './AdminJobsPanel.vue'
+import { useClientPager } from './clientPager.js'
 
 const PER_PAGE = 50
-// Nombre de lignes affichées quand un bloc est replié (bouton « Voir plus »).
-const COLLAPSED_ROWS = 5
 // Miroir du défaut back `RETIRE_AFTER_LOW_WEEKS` (workers/playlist_scoring.py) :
 // une playlist auto est retirée après 4 semaines basses consécutives.
 const RETIRE_AFTER_LOW_WEEKS = 4
 
-const SOURCE_LABELS = { deezer: 'Deezer', tidal: 'Tidal', beatport: 'Beatport' }
+const SOURCE_LABELS = {
+  deezer: 'Deezer',
+  tidal: 'Tidal',
+  beatport: 'Beatport',
+  spotify: 'Spotify',
+}
 
 // ── Formatage (défensif : toute valeur absente → « — ») ──
 function fmtInt(n) {
@@ -369,17 +466,13 @@ function plKey(p) {
   return `pl:${p.id}`
 }
 
-// ── Candidates (paginées) ──
+// ── Candidates (paginées côté serveur) ──
 const candidates = ref([])
 const totalCand = ref(0)
 const candPage = ref(1)
 const loadingCand = ref(false)
 const errorCand = ref(false)
-const expandedCand = ref(false)
 const totalCandPages = computed(() => Math.ceil(totalCand.value / PER_PAGE))
-const visibleCandidates = computed(() =>
-  expandedCand.value ? candidates.value : candidates.value.slice(0, COLLAPSED_ROWS),
-)
 
 async function fetchCandidates() {
   loadingCand.value = true
@@ -398,9 +491,6 @@ async function fetchCandidates() {
     loadingCand.value = false
   }
 }
-function toggleExpandedCand() {
-  expandedCand.value = !expandedCand.value
-}
 function prevCandPage() {
   if (candPage.value <= 1) return
   candPage.value--
@@ -412,17 +502,93 @@ function nextCandPage() {
   fetchCandidates()
 }
 
-// ── Suivies automatiquement (paginées) ──
+// ── Suivies manuellement (paginées côté serveur) ──
+const manualItems = ref([])
+const totalManual = ref(0)
+const manualPage = ref(1)
+const loadingManual = ref(false)
+const errorManual = ref(false)
+const totalManualPages = computed(() => Math.ceil(totalManual.value / PER_PAGE))
+
+async function fetchManual() {
+  loadingManual.value = true
+  errorManual.value = false
+  try {
+    const { data } = await api.get('/api/admin/playlists/manual', {
+      params: { limit: PER_PAGE, offset: (manualPage.value - 1) * PER_PAGE },
+    })
+    manualItems.value = data.items || []
+    totalManual.value = data.total || 0
+  } catch {
+    errorManual.value = true
+    manualItems.value = []
+    totalManual.value = 0
+  } finally {
+    loadingManual.value = false
+  }
+}
+function prevManualPage() {
+  if (manualPage.value <= 1) return
+  manualPage.value--
+  fetchManual()
+}
+function nextManualPage() {
+  if (manualPage.value >= totalManualPages.value) return
+  manualPage.value++
+  fetchManual()
+}
+
+// ── Ajout d'une playlist par URL → POST /api/watchlist/ {external_id, source}
+// (WatchedEntityIn). Parseur calqué sur celui de WatchlistView (mêmes sources et
+// formats reconnus). ──
+const addUrl = ref('')
+const adding = ref(false)
+const addError = ref('')
+
+function parsePlaylistInput(input) {
+  const s = input.trim()
+  let match = s.match(/deezer\.com\/.*playlist\/(\d+)/)
+  if (match) return { external_id: match[1], source: 'deezer' }
+  match = s.match(/tidal\.com\/(?:browse\/)?playlist\/([a-f0-9-]+)/i)
+  if (match) return { external_id: match[1], source: 'tidal' }
+  match = s.match(/open\.spotify\.com\/playlist\/([a-zA-Z0-9]+)/)
+  if (match) return { external_id: match[1], source: 'spotify' }
+  if (/^\d+$/.test(s)) return { external_id: s, source: 'deezer' }
+  if (/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(s))
+    return { external_id: s, source: 'tidal' }
+  return null
+}
+
+async function addPlaylist() {
+  if (adding.value || !addUrl.value.trim()) return
+  addError.value = ''
+  const parsed = parsePlaylistInput(addUrl.value)
+  if (!parsed) {
+    addError.value = 'URL non reconnue — colle un lien de playlist Deezer, Tidal ou Spotify.'
+    return
+  }
+  adding.value = true
+  try {
+    await api.post('/api/watchlist/', parsed)
+    addUrl.value = ''
+    manualPage.value = 1
+    await fetchManual()
+  } catch (e) {
+    // 4xx affiché inline : l'intercepteur api ne toaste que les 5xx.
+    if (e.response?.status === 409) addError.value = 'Playlist déjà suivie'
+    else addError.value = e.response?.data?.detail || 'Ajout impossible'
+  } finally {
+    adding.value = false
+  }
+}
+
+// ── Suivies automatiquement (paginées côté serveur) ──
 const autoItems = ref([])
 const totalAuto = ref(0)
 const autoPage = ref(1)
 const loadingAuto = ref(false)
 const errorAuto = ref(false)
-const expandedAuto = ref(false)
 const totalAutoPages = computed(() => Math.ceil(totalAuto.value / PER_PAGE))
-const visibleAuto = computed(() =>
-  expandedAuto.value ? autoItems.value : autoItems.value.slice(0, COLLAPSED_ROWS),
-)
 
 async function fetchAuto() {
   loadingAuto.value = true
@@ -441,9 +607,6 @@ async function fetchAuto() {
     loadingAuto.value = false
   }
 }
-function toggleExpandedAuto() {
-  expandedAuto.value = !expandedAuto.value
-}
 function prevAutoPage() {
   if (autoPage.value <= 1) return
   autoPage.value--
@@ -456,12 +619,12 @@ function nextAutoPage() {
 }
 
 // ── Écartées : candidates écartées + playlists retirées, unifiées en lignes
-// { kind, key, item, date } (date = decided_at / signals.retired_at). ──
+// { kind, key, item, date } (date = decided_at / signals.retired_at). L'API renvoie
+// tout → pagination côté client. ──
 const dismissedCandidates = ref([])
 const retired = ref([])
 const loadingDismissed = ref(false)
 const errorDismissed = ref(false)
-const expandedDismissed = ref(false)
 const dismissedRows = computed(() => [
   ...dismissedCandidates.value.map((c) => ({
     kind: 'candidate',
@@ -476,9 +639,7 @@ const dismissedRows = computed(() => [
     date: signal(p, 'retired_at'),
   })),
 ])
-const visibleDismissed = computed(() =>
-  expandedDismissed.value ? dismissedRows.value : dismissedRows.value.slice(0, COLLAPSED_ROWS),
-)
+const dismissedPager = useClientPager(dismissedRows)
 
 async function fetchDismissed() {
   loadingDismissed.value = true
@@ -494,9 +655,6 @@ async function fetchDismissed() {
   } finally {
     loadingDismissed.value = false
   }
-}
-function toggleExpandedDismissed() {
-  expandedDismissed.value = !expandedDismissed.value
 }
 
 // ── Actions de ligne : POST puis rafraîchissement des blocs concernés. ──
@@ -515,11 +673,12 @@ async function runRowAction(key, url, fallbackMsg, refreshers) {
 }
 
 function acceptCandidate(c) {
+  // Une candidate acceptée devient une playlist suivie manuellement.
   return runRowAction(
     candKey(c),
     `/api/admin/playlists/candidates/${c.id}/accept`,
     'Suivi impossible',
-    [fetchCandidates],
+    [fetchCandidates, fetchManual],
   )
 }
 function dismissCandidate(c) {
@@ -530,8 +689,11 @@ function dismissCandidate(c) {
     [fetchCandidates, fetchDismissed],
   )
 }
+// Retirer vaut pour toute origine (manuelle ou auto) : on recharge les deux listes
+// de suivies et les écartées.
 function retirePlaylist(p) {
   return runRowAction(plKey(p), `/api/admin/playlists/${p.id}/retire`, 'Retrait impossible', [
+    fetchManual,
     fetchAuto,
     fetchDismissed,
   ])
@@ -545,16 +707,17 @@ function reinstate(d) {
       [fetchCandidates, fetchDismissed],
     )
   }
+  // Une playlist retirée peut être manuelle ou auto : les deux listes sont rechargées.
   return runRowAction(
     d.key,
     `/api/admin/playlists/${d.item.id}/reinstate`,
     'Réintégration impossible',
-    [fetchAuto, fetchDismissed],
+    [fetchManual, fetchAuto, fetchDismissed],
   )
 }
 
 function refreshAll() {
-  return Promise.all([fetchCandidates(), fetchAuto(), fetchDismissed()])
+  return Promise.all([fetchCandidates(), fetchManual(), fetchAuto(), fetchDismissed()])
 }
 
 // ── Lancer la découverte (dispatch + poll) ──
@@ -624,24 +787,24 @@ onMounted(refreshAll)
 </script>
 
 <style scoped>
-/* Le wrap est le conteneur de requête du toolbar ; les régions .at-* ont leur
-   propre contexte de conteneur. */
+/* Conteneurs de requête : la rangée de découverte se résout sur le corps
+   d'AdminJobsPanel, les régions .at-* sur elles-mêmes. Le wrap reste un conteneur
+   de repli. La marge basse finale est portée par AdminJobsPanel. */
 .apl-wrap {
   container-type: inline-size;
-  margin-bottom: var(--space-8);
+}
+.apl-wrap > .at-region {
+  margin-bottom: var(--space-5);
 }
 
-/* ── Barre « Lancer la découverte » : carte à bordure, déclencheur à droite. ── */
+/* ── Rangée « Découverte des playlists » (archétype A) : le cadre de carte vient
+   d'AdminJobsPanel, déclencheur à droite. ── */
 .apl-toolbar {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-5);
-  margin-bottom: var(--space-5);
   padding: var(--space-4);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
 }
 .apl-toolbar-body {
   flex: 1;
@@ -721,9 +884,38 @@ onMounted(refreshAll)
   max-width: 340px;
 }
 
-/* ── Espacement entre régions. ── */
-.apl-region {
-  margin-top: var(--space-5);
+/* ── Ajout d'une playlist (Suivies manuellement) : formulaire sous l'en-tête. ── */
+.apl-add {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+.apl-add-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+/* Champ de saisie calqué sur .chn-input d'AdminChannels. */
+.apl-input {
+  flex: 1;
+  min-width: 220px;
+  height: 38px;
+  padding: 0 var(--space-2);
+  background: var(--surface-2);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font: 400 var(--fs-input)/1 var(--font-mono);
+}
+.apl-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.apl-add-err {
+  margin-top: 0;
 }
 
 /* ── Cellule titre : source en eyebrow + titre + créateur + badge. ── */
@@ -765,17 +957,6 @@ onMounted(refreshAll)
   color: var(--neg-ink);
 }
 
-/* ── Voir plus / voir moins. ── */
-.apl-show-more {
-  color: var(--ink-2);
-}
-.apl-show-more-chev {
-  transition: transform 0.15s;
-}
-.apl-show-more-chev.open {
-  transform: rotate(180deg);
-}
-
 .btn:disabled {
   opacity: 0.5;
   cursor: default;
@@ -797,6 +978,18 @@ onMounted(refreshAll)
   }
   .apl-fail-msg {
     max-width: none;
+  }
+  .apl-add-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .apl-input {
+    width: 100%;
+    min-width: 0;
+  }
+  .apl-add-form .btn {
+    min-height: var(--touch-min);
+    justify-content: center;
   }
   .apl-actions {
     flex-direction: column;

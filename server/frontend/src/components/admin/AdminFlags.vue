@@ -8,19 +8,21 @@
         </h2>
         <div class="at-seg">
           <button
-            v-for="s in ['pending', 'validated', 'skipped']"
+            v-for="s in FLAG_STATUSES"
             :key="s"
             class="at-seg-b"
             :class="{ active: filterStatus === s }"
             @click="setFilter(s)"
           >
-            {{ s }}
+            {{ flagStatusFr(s, { plural: true }) }}
           </button>
         </div>
       </div>
 
       <div v-if="loadingFlags" class="at-empty">Chargement…</div>
-      <div v-else-if="flags.length === 0" class="at-empty">Aucun flag {{ filterStatus }}.</div>
+      <div v-else-if="flags.length === 0" class="at-empty">
+        Aucun flag {{ flagStatusFr(filterStatus).toLowerCase() }}.
+      </div>
 
       <div v-else class="at-scroll">
         <table class="at-table">
@@ -72,7 +74,7 @@
                   <span
                     class="at-pill"
                     :class="flag.status === 'validated' ? 'at-pill--ok' : 'at-pill--neutral'"
-                    >{{ flag.status }}</span
+                    >{{ flagStatusFr(flag.status) }}</span
                   >
                 </td>
                 <td data-act>
@@ -139,8 +141,11 @@ import api from '../../utils/api.js'
 import { foldArtistName } from '../../utils/artistSplit.js'
 import ArtistSegmentSplitter from './ArtistSegmentSplitter.vue'
 import AdminIcon from './AdminIcon.vue'
+import { flagStatusFr } from './adminLabels.js'
 
 const PER_PAGE = 25
+// Valeurs API du filtre de statut (les libellés FR viennent d'adminLabels.js).
+const FLAG_STATUSES = ['pending', 'validated', 'skipped']
 
 const flags = ref([])
 const total = ref(0)

@@ -6,7 +6,6 @@ const { apiMock } = vi.hoisted(() => ({ apiMock: { get: vi.fn() } }))
 vi.mock('../../utils/api.js', () => ({ default: apiMock }))
 
 import AdminMonitoring from '../../components/admin/AdminMonitoring.vue'
-import CoverageBars from '../../components/charts/CoverageBars.vue'
 import TimeSeriesChart from '../../components/charts/TimeSeriesChart.vue'
 import StatTile from '../../components/charts/StatTile.vue'
 
@@ -280,19 +279,36 @@ describe('AdminMonitoring', () => {
     expect(wrapper.text()).toContain('Métadonnées albums')
     expect(wrapper.text()).toContain('120')
 
-    // X4.d: artist-integrity counters surfaced as tiles (integrity now at the
-    // root of the status response).
-    expect(wrapper.text()).toContain('Intégrité artiste')
-    expect(wrapper.text()).toContain('Divergence artiste')
-    expect(wrapper.text()).toContain('Sans lien artiste')
-    // artist_divergence value (2) rendered.
-    expect(wrapper.text()).toContain('2')
+    // D13-L3: Couverture des données + Intégrité artiste moved out to
+    // AdminCoverage — never rendered here even when the payload carries them.
+    expect(wrapper.text()).not.toContain('Intégrité artiste')
+    expect(wrapper.text()).not.toContain('Couverture des données')
+  })
 
-    // L4: the data-coverage section renders CoverageBars from the snapshot.
-    expect(wrapper.text()).toContain('Couverture des données')
-    const cov = wrapper.findComponent(CoverageBars)
-    expect(cov.exists()).toBe(true)
-    expect(cov.props('coverage').total).toBe(200)
+  it('keeps the enrichment backlog tiles and drops the per-task last-run tiles (D13-L3)', async () => {
+    mockBoth(sampleStatusResponse(), sampleSeriesResponse())
+    const wrapper = mount(AdminMonitoring)
+    await flushPromises()
+
+    const labels = wrapper.findAllComponents(StatTile).map((t) => t.props('label'))
+    // Backlog tiles preserved.
+    for (const l of [
+      'Deezer',
+      'Beatport',
+      'Artistes à lier',
+      'Sets à recrawler',
+      'BPM à analyser',
+      'Embeddings à vectoriser',
+    ]) {
+      expect(labels).toContain(l)
+    }
+    // Errors (period) + max duration kept…
+    expect(labels).toContain('Erreurs (période)')
+    expect(labels).toContain('Durée max observée')
+    // …but no last-run tile per enrich task (the runs table covers them).
+    expect(labels).not.toContain('Enrich Deezer')
+    expect(labels).not.toContain('Enrich Beatport')
+    expect(wrapper.findAll('.at-table tbody tr').length).toBe(2)
   })
 
   it('renders the status zone while the series are still loading (chart skeletons, no crash)', async () => {
@@ -306,10 +322,9 @@ describe('AdminMonitoring', () => {
     const wrapper = mount(AdminMonitoring)
     await flushPromises()
 
-    // The status-driven zone is already rendered (tiles, coverage, runs table).
+    // The status-driven zone is already rendered (tiles, runs table).
     expect(wrapper.findAllComponents(StatTile).length).toBeGreaterThan(0)
     expect(wrapper.find('.at-table').exists()).toBe(true)
-    expect(wrapper.findComponent(CoverageBars).exists()).toBe(true)
 
     // The chart sections show their own loading state — no chart mounted yet.
     expect(wrapper.findAllComponents(TimeSeriesChart)).toHaveLength(0)
@@ -338,22 +353,6 @@ describe('AdminMonitoring', () => {
     await flushPromises()
     expect(callsTo('/api/admin/monitoring')).toHaveLength(2)
     expect(callsTo('/api/admin/monitoring/series')).toHaveLength(3)
-  })
-
-  it('hides the integrity and coverage sections when the snapshot does not carry them', async () => {
-    // Pre-deploy snapshot: no coverage key in the payload, integrity null.
-    const status = sampleStatusResponse()
-    delete status.status.latest_snapshot.payload.coverage
-    status.integrity = null
-    mockBoth(status, sampleSeriesResponse())
-    const wrapper = mount(AdminMonitoring)
-    await flushPromises()
-
-    expect(wrapper.text()).not.toContain('Intégrité artiste')
-    expect(wrapper.text()).not.toContain('Couverture des données')
-    expect(wrapper.findComponent(CoverageBars).exists()).toBe(false)
-    // The rest of the page still renders.
-    expect(wrapper.findAllComponents(TimeSeriesChart)).toHaveLength(5)
   })
 
   it('renders without error and shows empty states when every series is empty', async () => {
@@ -483,7 +482,7 @@ describe('AdminMonitoring', () => {
     expect(sec.text()).toContain('login failed: 403 Just a moment · 3 échecs consécutifs')
   })
 
-  it('renders a degraded last run with a warn pill and tone, and counts degraded runs', async () => {
+  it('renders a degraded last run with a warn pill, and counts degraded runs', async () => {
     const status = sampleStatusResponse()
     status.status.last_runs[1] = {
       task_type: 'enrich_beatport',
@@ -502,11 +501,6 @@ describe('AdminMonitoring', () => {
     const pill = wrapper.find('.at-table .at-pill--warn')
     expect(pill.exists()).toBe(true)
     expect(pill.text()).toContain('Dégradé')
-    const bpTile = wrapper
-      .findAllComponents(StatTile)
-      .find((t) => t.props('label') === 'Enrich Beatport')
-    expect(bpTile.props('tone')).toBe('warn')
-    expect(bpTile.props('sublabel')).toContain('Dégradé')
     expect(wrapper.text()).toContain('· 1 dégradés')
   })
 

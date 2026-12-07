@@ -1,37 +1,39 @@
 <template>
   <div class="overview">
-    <!-- ── Erreur de chargement du backlog : bandeau, grille NON rendue ── -->
-    <div v-if="error" class="oc-error" role="alert">
-      <span class="oc-error-badge">
-        <AdminIcon name="alert-triangle" :size="16" />
-      </span>
-      <div class="oc-error-body">
-        <p class="oc-error-title">Backlog indisponible</p>
-        <p class="oc-error-text">
-          L'appel à <span class="mono">/api/admin/backlog</span> a échoué. Les onglets et leurs
-          actions restent utilisables ; les badges de compte sont masqués tant que le backlog n'est
-          pas chargé.
-        </p>
-        <button class="btn btn--sm" @click="emit('refresh')">Réessayer</button>
+    <!-- ── Ligne de synthèse ── -->
+    <div class="oc-summary">
+      <div class="oc-summary-text">
+        <p v-if="backlog" class="oc-summary-line">{{ summaryLine }}</p>
+        <span v-else-if="!error" class="sk sk-summary"></span>
+        <span class="oc-snapshot">Snapshot {{ backlog ? snapshotLabel : '—' }}</span>
       </div>
+      <button class="btn btn--sm oc-refresh" :disabled="loading" @click="refreshAll">
+        <AdminIcon name="refresh" :size="14" :class="{ spinning: loading }" />
+        Actualiser
+      </button>
     </div>
 
-    <template v-else>
-      <!-- ── Ligne de synthèse ── -->
-      <div class="oc-summary">
-        <div class="oc-summary-text">
-          <p v-if="backlog" class="oc-summary-line">{{ summaryLine }}</p>
-          <span v-else class="sk sk-summary"></span>
-          <span class="oc-snapshot">Snapshot {{ backlog ? snapshotLabel : '—' }}</span>
+    <!-- ── À revoir : files qui attendent une décision humaine (aucun job ici) ── -->
+    <section class="oc-section">
+      <h2 class="oc-section-title">À revoir</h2>
+
+      <!-- Erreur de chargement du backlog : bandeau, grille NON rendue. N'affecte
+           pas la section Santé, chargée indépendamment. -->
+      <div v-if="error" class="oc-error" role="alert">
+        <span class="oc-error-badge">
+          <AdminIcon name="alert-triangle" :size="16" />
+        </span>
+        <div class="oc-error-body">
+          <p class="oc-error-title">Backlog indisponible</p>
+          <p class="oc-error-text">
+            L'appel à <span class="mono">/api/admin/backlog</span> a échoué. Les onglets restent
+            utilisables ; les compteurs à revoir sont masqués tant que le backlog n'est pas chargé.
+          </p>
+          <button class="btn btn--sm" @click="emit('refresh')">Réessayer</button>
         </div>
-        <button class="btn btn--sm oc-refresh" :disabled="loading" @click="emit('refresh')">
-          <AdminIcon name="refresh" :size="14" :class="{ spinning: loading }" />
-          Actualiser
-        </button>
       </div>
 
-      <!-- ── Grille des 12 cartes ── -->
-      <div class="oc-grid">
+      <div v-else class="oc-grid">
         <!-- Squelette 1er affichage : forme de grille connue, aucun saut de layout -->
         <template v-if="!backlog">
           <div v-for="n in CARDS.length" :key="`sk-${n}`" class="oc-card oc-card--skel">
@@ -68,44 +70,65 @@
               </template>
             </div>
 
-            <p v-if="card.contextSegments" class="oc-context">
-              <span v-for="(seg, i) in card.contextSegments" :key="i" :class="{ mono: seg.mono }">{{
-                seg.text
-              }}</span>
-            </p>
-
-            <p v-if="isRunning(card.id)" class="oc-job">
-              <AdminIcon name="arc" :size="13" />
-              Job en cours…
-            </p>
+            <p v-if="card.contextText" class="oc-context">{{ card.contextText }}</p>
 
             <div class="oc-actions">
-              <template v-if="card.action.kind === 'job'">
-                <button
-                  class="btn btn--sm"
-                  :class="{ 'btn--accent': card.regime === 'backlog' }"
-                  :disabled="isRunning(card.id)"
-                  @click="runJob(card)"
-                >
-                  {{ isRunning(card.id) ? 'En cours…' : card.action.label }}
-                </button>
-                <button class="oc-link" @click="emit('navigate', card.action.navTab)">
-                  {{ card.action.navLabel }}
-                </button>
-              </template>
-              <button v-else class="btn btn--sm" @click="emit('navigate', card.action.navTab)">
-                {{ card.action.label }}
+              <button class="btn btn--sm" @click="emit('navigate', card.target)">
+                {{ card.navLabel }}
               </button>
             </div>
           </article>
         </template>
       </div>
-    </template>
+    </section>
+
+    <!-- ── Santé : alertes calculées depuis /api/admin/monitoring (fetch propre) ── -->
+    <section class="oc-section">
+      <h2 class="oc-section-title">Santé</h2>
+
+      <div v-if="healthLoading && !monitoring" class="oh-list">
+        <span class="sk sk-alert"></span>
+      </div>
+
+      <div v-else-if="healthError" class="oh-unavailable" role="alert">
+        <span>Santé indisponible : l'appel à</span>
+        <span class="mono">/api/admin/monitoring</span>
+        <span>a échoué.</span>
+        <button class="oc-link" @click="loadMonitoring">Réessayer</button>
+      </div>
+
+      <div v-else-if="!healthAlerts.length" class="oh-nominal">
+        <span class="oc-check">
+          <AdminIcon name="check" :size="14" />
+        </span>
+        <span class="oh-nominal-text">Tout est nominal</span>
+      </div>
+
+      <ul v-else class="oh-list">
+        <li
+          v-for="alert in healthAlerts"
+          :key="alert.id"
+          class="oh-alert"
+          :class="`oh-alert--${alert.tone}`"
+        >
+          <span class="oh-alert-icon">
+            <AdminIcon name="alert-triangle" :size="15" />
+          </span>
+          <div class="oh-alert-body">
+            <p class="oh-alert-title">{{ alert.title }}</p>
+            <p class="oh-alert-detail">{{ alert.detail }}</p>
+          </div>
+          <button class="btn btn--sm oh-alert-action" @click="emit('navigate', alert.target)">
+            {{ alert.navLabel }}
+          </button>
+        </li>
+      </ul>
+    </section>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import api from '../../utils/api.js'
 import AdminIcon from './AdminIcon.vue'
 
@@ -116,98 +139,23 @@ const props = defineProps({
 })
 const emit = defineEmits(['refresh', 'navigate'])
 
-// ── Les 12 cartes de chantier (A1 : une carte = un compteur actionnable). ──
-// `group`/`field` pointent dans la réponse de /api/admin/backlog.
-// `action.kind` : 'job' → POST + lien secondaire de renvoi (A6) ; 'nav' → renvoi neutre.
+// ── « À revoir » : uniquement les files qui attendent une DÉCISION HUMAINE.
+// Les backlogs qui se drainent seuls (Beatport, Deezer, BPM, artistes à lier,
+// pochettes, recrawl, titres sans genre, playlists dues) vivent dans
+// Système > Santé (AdminMonitoring), plus ici.
+// `group`/`field` pointent dans la réponse de /api/admin/backlog ; `target` est
+// le chemin `tab/sub` émis via navigate (routé par la coque admin, lot L6).
 const CARDS = [
   {
-    id: 'beatport-enrich',
-    eyebrow: 'Beatport',
-    title: 'Tracks à enrichir',
-    group: 'beatport',
-    field: 'pending',
-    unit: 'tracks',
-    context: (b) => [
-      { text: 'sur ' },
-      { text: fmtInt(b.beatport.total_missing), mono: true },
-      { text: ' manquantes · ' },
-      { text: fmtInt(b.beatport.abandoned), mono: true },
-      { text: ' abandonnées' },
-    ],
-    action: {
-      kind: 'job',
-      label: "Lancer l'enrichissement",
-      endpoint: '/api/admin/enrich-beatport',
-      navTab: 'enrichment',
-      navLabel: 'Onglet Enrichissement',
-    },
-  },
-  {
-    id: 'deezer-enrich',
-    eyebrow: 'Deezer',
-    title: 'Tracks à enrichir',
-    group: 'deezer',
-    field: 'pending',
-    unit: 'tracks',
-    context: (b) => [
-      { text: fmtInt(b.deezer.total_missing), mono: true },
-      { text: ' manquantes, en cooldown · ' },
-      { text: fmtInt(b.deezer.abandoned), mono: true },
-      { text: ' abandonnées' },
-    ],
-    action: { kind: 'nav', label: 'Voir le monitoring', navTab: 'observability' },
-  },
-  {
-    id: 'catalog-bpm',
-    eyebrow: 'Beatport',
-    title: 'À analyser (BPM)',
-    group: 'catalog',
-    field: 'bpm_missing',
-    unit: 'tracks',
-    context: () => [{ text: 'analyse audio nocturne automatique' }],
-    action: { kind: 'nav', label: 'Voir le monitoring', navTab: 'observability' },
-  },
-  {
-    id: 'artists-link',
+    id: 'artist-flags',
     eyebrow: 'Artistes',
-    title: 'À lier sur Deezer',
-    group: 'artists',
-    field: 'to_link',
-    unit: 'artistes',
-    context: null,
-    action: {
-      kind: 'job',
-      label: 'Lier les artistes',
-      endpoint: '/api/admin/artists/link-deezer',
-      navTab: 'artists',
-      navLabel: 'Onglet Artistes',
-    },
-  },
-  {
-    id: 'artists-artwork',
-    eyebrow: 'Artistes',
-    title: 'Sans pochette',
-    group: 'artists',
-    field: 'no_artwork',
-    unit: 'artistes',
-    context: null,
-    action: {
-      kind: 'job',
-      label: 'Fetch artworks',
-      endpoint: '/api/admin/artists/fetch-artworks',
-      navTab: 'artists',
-      navLabel: 'Onglet Artistes',
-    },
-  },
-  {
-    id: 'sets-recrawl',
-    eyebrow: 'Sets',
-    title: 'À recrawler',
-    group: 'sets',
-    field: 'recrawl',
-    unit: 'sets',
-    context: () => [{ text: 'recrawl_status ≠ final' }],
-    action: { kind: 'nav', label: "Ouvrir l'onglet Sets", navTab: 'sets' },
+    title: 'Flags en attente',
+    group: 'artist_flags',
+    field: 'pending',
+    unit: 'flags',
+    context: () => "noms d'artistes à découper ou garder",
+    navLabel: 'Ouvrir la revue',
+    target: 'artists/flags',
   },
   {
     id: 'sets-flags',
@@ -216,28 +164,20 @@ const CARDS = [
     group: 'sets',
     field: 'flags_pending',
     unit: 'paires',
-    context: () => [{ text: 'revue manuelle' }],
-    action: { kind: 'nav', label: 'Ouvrir la revue', navTab: 'sets' },
+    context: () => 'doublons à trancher',
+    navLabel: 'Ouvrir la revue',
+    target: 'sets',
   },
   {
-    id: 'artist-flags',
-    eyebrow: 'Flags artistes',
-    title: 'Flags en attente',
-    group: 'artist_flags',
-    field: 'pending',
-    unit: 'paires',
-    context: () => [{ text: 'fusions à valider' }],
-    action: { kind: 'nav', label: 'Ouvrir la revue', navTab: 'artists' },
-  },
-  {
-    id: 'genres-unclassified',
-    eyebrow: 'Genres',
-    title: 'Tracks non classées',
-    group: 'genres',
-    field: 'unclassified',
-    unit: 'tracks',
-    context: null,
-    action: { kind: 'nav', label: 'Voir les genres', navTab: 'genres' },
+    id: 'playlists-candidates',
+    eyebrow: 'Sources',
+    title: 'Playlists candidates',
+    group: 'playlists',
+    field: 'candidates_pending',
+    unit: 'playlists',
+    context: () => 'à accepter ou écarter',
+    navLabel: 'Voir les candidates',
+    target: 'sources/playlists',
   },
   {
     id: 'genres-mappings',
@@ -246,33 +186,25 @@ const CARDS = [
     group: 'genres',
     field: 'mappings_unmapped',
     unit: 'mappings',
-    context: () => [{ text: 'nom brut sans node' }],
-    action: { kind: 'nav', label: 'Voir les mappings', navTab: 'genres' },
-  },
-  {
-    id: 'crawl-due',
-    eyebrow: 'Crawl',
-    title: 'Playlists dues',
-    group: 'crawl',
-    field: 'playlists_due',
-    unit: 'playlists',
-    context: () => [{ text: 'cadence crawl_radar' }],
-    action: { kind: 'nav', label: 'Voir la file', navTab: 'observability' },
+    context: () => 'nom brut sans node',
+    navLabel: 'Voir les mappings',
+    target: 'genres',
   },
   {
     id: 'crawl-dlq',
-    eyebrow: 'Crawl',
+    eyebrow: 'Système',
     title: "File d'échec (DLQ)",
     group: 'crawl',
     field: 'dlq',
     unit: 'entrées',
-    context: (b) => [{ text: b.crawl.dlq == null ? 'Redis injoignable' : 'clé Redis dead_letter' }],
-    action: { kind: 'nav', label: 'Voir la DLQ', navTab: 'observability' },
+    context: (b) => (b.crawl?.dlq == null ? 'Redis injoignable' : 'tâches Celery en échec'),
+    navLabel: 'Voir la DLQ',
+    target: 'system/dlq',
   },
 ]
 
-// Chaque carte a 3 régimes selon SON compteur actionnable :
-//   'backlog' → compteur > 0 (chantier en attente)
+// Chaque carte a 3 régimes selon SON compteur :
+//   'backlog' → compteur > 0 (décision en attente)
 //   'ok'      → compteur === 0 (« À jour ✓ », le zéro n'est jamais écrit)
 //   'unknown' → compteur == null (seul cas : DLQ quand Redis est injoignable —
 //               un faux « à jour » serait trompeur ; ce n'est PAS « en attente »)
@@ -287,26 +219,23 @@ function regimeOf(card) {
 }
 
 const resolvedCards = computed(() =>
-  CARDS.map((card) => {
-    return {
-      ...card,
-      counter: counterOf(card),
-      regime: regimeOf(card),
-      contextSegments: card.context && props.backlog ? card.context(props.backlog) : null,
-    }
-  }),
+  CARDS.map((card) => ({
+    ...card,
+    counter: counterOf(card),
+    regime: regimeOf(card),
+    contextText: card.context && props.backlog ? card.context(props.backlog) : null,
+  })),
 )
 
-// Seul le régime « backlog » compte comme travail en attente (unknown exclu).
-const backlogCount = computed(
-  () => resolvedCards.value.filter((c) => c.regime === 'backlog').length,
-)
-
+// Synthèse : nombre d'éléments à revoir (somme des compteurs > 0, unknown exclu)
+// et nombre de files concernées.
+const pendingCards = computed(() => resolvedCards.value.filter((c) => c.regime === 'backlog'))
 const summaryLine = computed(() => {
-  const n = backlogCount.value
-  if (n === 0) return 'Les 12 chantiers sont à jour.'
-  if (n === 1) return '1 chantier sur 12 a du travail en attente.'
-  return `${n} chantiers sur 12 ont du travail en attente.`
+  const files = pendingCards.value.length
+  if (files === 0) return 'Rien à revoir.'
+  const items = pendingCards.value.reduce((s, c) => s + Number(c.counter), 0)
+  const itemsLabel = items === 1 ? '1 élément à revoir' : `${fmtInt(items)} éléments à revoir`
+  return `${itemsLabel} dans ${files} file${files > 1 ? 's' : ''}.`
 })
 
 const snapshotLabel = computed(() => {
@@ -317,30 +246,178 @@ const snapshotLabel = computed(() => {
   return `${p(d.getDate())}/${p(d.getMonth() + 1)} · ${p(d.getHours())}:${p(d.getMinutes())}`
 })
 
-// ── Jobs (A7) : le bouton passe « En cours… », le compteur ne bouge pas — il ne
-// se rafraîchira qu'au prochain backlog frais (parent). On efface l'état des
-// jobs dès qu'un nouveau backlog arrive. ──
-const runningJobs = ref({})
-function isRunning(id) {
-  return !!runningJobs.value[id]
-}
-async function runJob(card) {
-  runningJobs.value = { ...runningJobs.value, [card.id]: true }
+// ── Santé : l'Aperçu charge lui-même GET /api/admin/monitoring, indépendamment
+// du backlog (son échec n'affecte jamais « À revoir », et inversement). ──
+const monitoring = ref(null)
+const healthLoading = ref(false)
+const healthError = ref(false)
+
+async function loadMonitoring() {
+  healthLoading.value = true
+  healthError.value = false
   try {
-    await api.post(card.action.endpoint)
+    const { data } = await api.get('/api/admin/monitoring')
+    monitoring.value = data
   } catch {
-    // Les erreurs (429 / 5xx / réseau) sont remontées en toast par l'intercepteur
-    // api ; on rouvre le bouton pour permettre une nouvelle tentative.
-    runningJobs.value = { ...runningJobs.value, [card.id]: false }
+    healthError.value = true
+  } finally {
+    healthLoading.value = false
   }
 }
-watch(
-  () => props.backlog,
-  () => {
-    runningJobs.value = {}
-  },
-)
+onMounted(loadMonitoring)
 
+// « Actualiser » : le backlog est porté par le parent (emit), la santé par l'Aperçu.
+function refreshAll() {
+  emit('refresh')
+  loadMonitoring()
+}
+
+const TASK_LABELS = {
+  enrich_catalog: 'Enrich Deezer',
+  enrich_beatport: 'Enrich Beatport',
+  crawl_radar: 'Crawl playlists',
+  crawl_single_playlist: 'Crawl playlist',
+  crawl_trackid_latest: 'Crawl TrackID',
+  backfill_trackid_sets: 'Backfill sets',
+  recrawl_incomplete_sets: 'Recrawl sets',
+  compute_trends: 'Tendances',
+  check_followed_artists: 'Artistes suivis',
+  link_set_artists: 'Artistes sets',
+  recompute_artist_cohort: 'Cohorte artistes',
+}
+function taskLabel(t) {
+  return TASK_LABELS[t] || t
+}
+
+// Règles des alertes de santé (champs réels de MonitoringResponse /
+// BacklogResponse, cf. server/api/schemas/admin.py) :
+//
+// 1. Beatport (→ system/health) — seulement si `beatport_health` est présent
+//    (clé absente = ancien back / lecture KO → pas d'alerte, état inconnu) :
+//    - authentification non OK = `auth` null (état illisible), OU circuit ouvert
+//      (`auth.circuit_open_until` dans le futur — le back le vide à expiration,
+//      la garde de date protège d'une valeur périmée), OU
+//      `auth.consecutive_failures` > 0 ;
+//    - OU `last_24h.degraded_runs` > 0 (runs du drain enregistrés « degraded »).
+//    `last_24h.aborted_runs` n'est PAS une alerte : il compte aussi le plafond
+//    quotidien atteint (`daily_cap`), arrêt attendu. Les runs Beatport au statut
+//    `error` ne sont pas comptés dans `last_24h` : ils remontent par la règle 2.
+//    Ton : `neg` si circuit ouvert ou auth illisible, sinon `warn`.
+// 2. Runs en échec / dégradés (→ system/logs) — `status.last_runs` (dernier run
+//    par tâche/source) au statut `error` ou `degraded`. Une seule alerte qui les
+//    liste. Ton : `neg` s'il y a au moins un `error`, sinon `warn`.
+// 3. DLQ (→ system/dlq) — `backlog.crawl.dlq` > 0 (null = Redis injoignable →
+//    pas d'alerte : le régime inconnu est déjà montré dans « À revoir »). Ton `warn`.
+// 4. Échantillonneur horaire arrêté (→ system/health) — `status.snapshot_stale`
+//    === true (calculé par le back : aucun snapshot, ou le dernier plus vieux que
+//    SNAPSHOT_STALE_AFTER = 2 h). Absent ou false → pas d'alerte. L'âge vient de
+//    `status.snapshot_age_seconds` (null quand aucun snapshot n'existe). Ton `warn`.
+const healthAlerts = computed(() => {
+  const out = []
+  const m = monitoring.value
+
+  const bh = m?.beatport_health
+  if (bh) {
+    const auth = bh.auth
+    const reasons = []
+    let tone = 'warn'
+    if (!auth) {
+      reasons.push("état d'authentification illisible")
+      tone = 'neg'
+    } else {
+      const until = auth.circuit_open_until ? new Date(auth.circuit_open_until).getTime() : NaN
+      if (Number.isFinite(until) && until > Date.now()) {
+        reasons.push('circuit ouvert, appels suspendus')
+        tone = 'neg'
+      }
+      const failures = Number(auth.consecutive_failures)
+      if (Number.isFinite(failures) && failures > 0) {
+        reasons.push(
+          `${failures} échec${failures > 1 ? 's' : ''} d'authentification consécutif${failures > 1 ? 's' : ''}`,
+        )
+      }
+    }
+    const degraded = Number(bh.last_24h?.degraded_runs)
+    if (Number.isFinite(degraded) && degraded > 0) {
+      reasons.push(
+        `${degraded} run${degraded > 1 ? 's' : ''} dégradé${degraded > 1 ? 's' : ''} sur 24 h`,
+      )
+    }
+    if (reasons.length) {
+      out.push({
+        id: 'beatport',
+        tone,
+        title: 'Beatport en difficulté',
+        detail: capitalize(reasons.join(' · ')),
+        navLabel: 'Voir la santé',
+        target: 'system/health',
+      })
+    }
+  }
+
+  const failing = (m?.status?.last_runs || []).filter(
+    (r) => r.status === 'error' || r.status === 'degraded',
+  )
+  if (failing.length) {
+    const n = failing.length
+    const hasError = failing.some((r) => r.status === 'error')
+    out.push({
+      id: 'runs',
+      tone: hasError ? 'neg' : 'warn',
+      title: `${n} tâche${n > 1 ? 's' : ''} en échec ou dégradée${n > 1 ? 's' : ''}`,
+      detail: failing
+        .map((r) => `${taskLabel(r.task_type)} (${r.status === 'error' ? 'erreur' : 'dégradé'})`)
+        .join(' · '),
+      navLabel: 'Voir les logs',
+      target: 'system/logs',
+    })
+  }
+
+  const dlq = props.backlog?.crawl?.dlq
+  if (dlq != null && dlq > 0) {
+    out.push({
+      id: 'dlq',
+      tone: 'warn',
+      title: `${fmtInt(dlq)} entrée${dlq > 1 ? 's' : ''} en file d'échec`,
+      detail: 'Tâches Celery tombées en DLQ, à inspecter',
+      navLabel: 'Voir la DLQ',
+      target: 'system/dlq',
+    })
+  }
+
+  if (m?.status?.snapshot_stale === true) {
+    const rawAge = m.status.snapshot_age_seconds
+    const age = rawAge == null ? NaN : Number(rawAge) // Number(null) vaudrait 0
+    const ageText = Number.isFinite(age)
+      ? `Dernier instantané ${fmtAgeSeconds(age)}`
+      : 'Aucun instantané enregistré'
+    out.push({
+      id: 'snapshot-stale',
+      tone: 'warn',
+      title: 'Échantillonneur horaire arrêté',
+      detail: `${ageText} : les compteurs de l'Aperçu peuvent être périmés`,
+      navLabel: 'Voir la santé',
+      target: 'system/health',
+    })
+  }
+
+  return out
+})
+
+// Âge en secondes → « il y a 3 h » (même grain que fmtAge de AdminMonitoring).
+function fmtAgeSeconds(sec) {
+  const s = Math.max(0, Math.round(sec))
+  if (s < 60) return `il y a ${s} s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `il y a ${m} min`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `il y a ${h} h`
+  return `il y a ${Math.floor(h / 24)} j`
+}
+
+function capitalize(s) {
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : s
+}
 function fmtInt(n) {
   if (n == null) return '—'
   return Number(n).toLocaleString('fr-FR')
@@ -382,6 +459,21 @@ function fmtInt(n) {
   animation: spin 0.9s linear infinite;
 }
 
+/* ── Sections (À revoir / Santé) ── */
+.oc-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-bottom: var(--space-6);
+}
+.oc-section-title {
+  font: 600 var(--fs-nano)/1 var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  margin: 0;
+}
+
 /* ── Grille (A12 : 252 ≥860 · 220 [640-859] · 1 col <640) ── */
 .oc-grid {
   display: grid;
@@ -399,7 +491,7 @@ function fmtInt(n) {
   }
 }
 
-/* ── Carte de chantier ── */
+/* ── Carte à revoir ── */
 .oc-card {
   display: flex;
   flex-direction: column;
@@ -408,7 +500,7 @@ function fmtInt(n) {
   border-radius: var(--r-md);
   border: 1px solid var(--line);
 }
-/* Backlog : posée (surface + ombre). À jour : enfoncée (bg, sans ombre).
+/* En attente : posée (surface + ombre). À jour : enfoncée (bg, sans ombre).
    Inconnu (compteur null, ex. DLQ Redis down) : neutre, bordure un cran plus nette. */
 .oc-card--backlog {
   background: var(--surface);
@@ -422,8 +514,6 @@ function fmtInt(n) {
   background: var(--bg);
   border-color: var(--line-2);
 }
-/* À jour : eyebrow + titre reculent (--ink-3) pour laisser dominer les cartes en
-   retard (titre --ink + gros chiffre mono). La pastille verte garde son intensité. */
 .oc-card--ok .oc-eyebrow,
 .oc-card--ok .oc-title {
   color: var(--ink-3);
@@ -441,9 +531,7 @@ function fmtInt(n) {
   text-wrap: pretty;
 }
 
-/* Slot de compteur : hauteur constante 42px + contenu centré verticalement dans
-   les trois régimes (chiffre backlog · pastille à jour · tiret inconnu), pour que
-   la ligne de contexte soit toujours à la même distance (D20 iii). */
+/* Slot de compteur : hauteur constante 42px dans les trois régimes (D20 iii). */
 .oc-counter {
   display: flex;
   align-items: center;
@@ -485,15 +573,6 @@ function fmtInt(n) {
   text-wrap: pretty;
 }
 
-/* ── Job en cours (A7) : seul mouvement de la page ── */
-.oc-job {
-  display: flex;
-  align-items: center;
-  gap: var(--space-15);
-  font: 400 var(--fs-xs)/1 var(--font-mono);
-  color: var(--accent-ink);
-}
-
 /* ── Actions : alignées en pied de carte entre voisines ── */
 .oc-actions {
   margin-top: auto;
@@ -515,7 +594,105 @@ function fmtInt(n) {
   color: var(--ink);
 }
 
-/* ── Squelette (A : 1er affichage) ── */
+/* ── Santé ── */
+.oh-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.oh-alert {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.oh-alert--warn {
+  border-color: var(--warn);
+}
+.oh-alert--neg {
+  border-color: var(--neg);
+}
+.oh-alert-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  flex: none;
+}
+.oh-alert--warn .oh-alert-icon {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+.oh-alert--neg .oh-alert-icon {
+  background: var(--neg-soft);
+  color: var(--neg-ink);
+}
+.oh-alert-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 0;
+}
+.oh-alert-title {
+  font: 600 var(--fs-md)/1.2 var(--font-ui);
+  color: var(--ink);
+}
+.oh-alert-detail {
+  font: 400 var(--fs-sm)/1.4 var(--font-ui);
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+.oh-alert-action {
+  flex: none;
+}
+@container (max-width: 639px) {
+  .oh-alert {
+    flex-wrap: wrap;
+  }
+  .oh-alert-action {
+    width: 100%;
+    min-height: var(--touch-min);
+  }
+}
+.oh-nominal {
+  display: flex;
+  align-items: center;
+  gap: var(--space-15);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+.oh-nominal-text {
+  font: 600 var(--fs-title)/1 var(--font-ui);
+  color: var(--pos-ink);
+}
+.oh-unavailable {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--r-md);
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+  font: 400 var(--fs-sm)/1.5 var(--font-ui);
+  color: var(--ink-2);
+}
+.oh-unavailable .oc-link {
+  margin-left: var(--space-2);
+}
+
+/* ── Squelettes ── */
 .oc-card--skel {
   background: var(--surface);
   gap: var(--space-3);
@@ -548,6 +725,11 @@ function fmtInt(n) {
   height: 15px;
   border-radius: var(--r-xs);
 }
+.sk-alert {
+  width: 100%;
+  height: 56px;
+  border-radius: var(--r-md);
+}
 @keyframes oc-pulse {
   0%,
   100% {
@@ -558,7 +740,7 @@ function fmtInt(n) {
   }
 }
 
-/* ── Erreur de chargement ── */
+/* ── Erreur de chargement du backlog ── */
 .oc-error {
   display: flex;
   align-items: flex-start;

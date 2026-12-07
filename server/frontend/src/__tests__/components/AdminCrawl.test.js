@@ -39,6 +39,15 @@ describe('AdminCrawl', () => {
     apiMock.get.mockReset()
   })
 
+  it('has no « Journaux » eyebrow nor top seam (own Système › Journaux sub-tab)', async () => {
+    apiMock.get.mockResolvedValue(page([successLog]))
+    const wrapper = mount(AdminCrawl)
+    await flushPromises()
+    expect(wrapper.find('.cr-seam').exists()).toBe(false)
+    expect(wrapper.find('.cr-eyebrow').exists()).toBe(false)
+    expect(wrapper.find('.cr-fresh').text()).toMatch(/^Rafraîchi à \d{2}:\d{2}$/)
+  })
+
   it('renders a degraded run with a warn pill, a French label and its reason', async () => {
     apiMock.get.mockResolvedValue(page([degradedLog, successLog]))
     const wrapper = mount(AdminCrawl)
@@ -50,17 +59,17 @@ describe('AdminCrawl', () => {
     expect(pill.classes()).toContain('at-pill--warn')
     expect(pill.text()).toBe('Dégradé')
     expect(rows[0].find('.at-err-msg').text()).toBe('550/550 entries failed')
-    // A success run keeps its ok pill and raw label.
+    // A success run keeps its ok pill, now with its French label (D13-L4).
     expect(rows[1].find('.at-pill').classes()).toContain('at-pill--ok')
-    expect(rows[1].find('.at-pill').text()).toBe('success')
+    expect(rows[1].find('.at-pill').text()).toBe('Réussi')
   })
 
-  it('offers a Degraded status filter that queries status=degraded', async () => {
+  it('offers a Dégradé status filter that queries status=degraded', async () => {
     apiMock.get.mockResolvedValue(page([degradedLog]))
     const wrapper = mount(AdminCrawl)
     await flushPromises()
 
-    const btn = wrapper.findAll('.at-seg-b').find((b) => b.text() === 'Degraded')
+    const btn = wrapper.findAll('.at-seg-b').find((b) => b.text() === 'Dégradé')
     expect(btn).toBeTruthy()
     await btn.trigger('click')
     await flushPromises()
@@ -69,5 +78,39 @@ describe('AdminCrawl', () => {
     expect(url).toBe('/api/admin/crawl-logs')
     expect(opts.params).toEqual({ page: 1, per_page: 20, status: 'degraded' })
     expect(btn.classes()).toContain('active')
+  })
+
+  // D13-L4 — status labels are French (display only); the API value is unchanged.
+  it.each([
+    ['Réussi', 'success'],
+    ['Erreur', 'error'],
+    ['Dégradé', 'degraded'],
+    ['En cours', 'running'],
+  ])('filter « %s » sends status=%s', async (label, value) => {
+    apiMock.get.mockResolvedValue(page([]))
+    const wrapper = mount(AdminCrawl)
+    await flushPromises()
+
+    const labels = wrapper.findAll('.at-seg-b').map((b) => b.text())
+    expect(labels).toEqual(['Tous', 'Réussi', 'Erreur', 'Dégradé', 'En cours'])
+    await wrapper
+      .findAll('.at-seg-b')
+      .find((b) => b.text() === label)
+      .trigger('click')
+    await flushPromises()
+    expect(apiMock.get.mock.calls.at(-1)[1].params.status).toBe(value)
+  })
+
+  it('labels error and running pills in French', async () => {
+    apiMock.get.mockResolvedValue(
+      page([
+        { ...successLog, id: 3, status: 'error' },
+        { ...successLog, id: 4, status: 'running' },
+      ]),
+    )
+    const wrapper = mount(AdminCrawl)
+    await flushPromises()
+    const pills = wrapper.findAll('.at-table .at-pill').map((p) => p.text())
+    expect(pills).toEqual(['Erreur', 'En cours'])
   })
 })

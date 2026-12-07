@@ -1,10 +1,6 @@
 <template>
   <section class="cr-wrap">
-    <!-- Couture D10 : ce composant est monté juste sous le dashboard Monitoring.
-         Filet --line pleine largeur (border-top de la rangée) + eyebrow JOURNAUX,
-         fraîcheur fer à droite. Rien au-dessus du filet. -->
-    <div class="cr-seam">
-      <span class="cr-eyebrow">Journaux</span>
+    <div class="cr-fresh-row">
       <span class="cr-fresh">{{ freshnessLabel }}</span>
     </div>
 
@@ -114,6 +110,7 @@
 import { ref, computed, onMounted } from 'vue'
 import api from '../../utils/api.js'
 import AdminIcon from './AdminIcon.vue'
+import { runStatusFr } from './adminLabels.js'
 
 const crawlLogs = ref([])
 const loadingCrawlLogs = ref(false)
@@ -125,10 +122,10 @@ const crawlTaskType = ref('')
 const lastFetchedAt = ref(null)
 const crawlFilters = [
   { label: 'Tous', value: '' },
-  { label: 'Success', value: 'success' },
-  { label: 'Error', value: 'error' },
-  { label: 'Degraded', value: 'degraded' },
-  { label: 'Running', value: 'running' },
+  ...['success', 'error', 'degraded', 'running'].map((value) => ({
+    label: runStatusFr(value),
+    value,
+  })),
 ]
 const crawlTaskTypes = [
   'crawl_radar',
@@ -141,7 +138,7 @@ const crawlTaskTypes = [
   'resolve_set_tracks',
 ]
 
-// Fraîcheur des journaux (couture D10) : heure du dernier fetch, libellé neutre avant
+// Fraîcheur des journaux : heure du dernier fetch, libellé neutre avant
 // le premier chargement. Pas de timer — un horaire figé suffit à situer le rafraîchissement.
 const freshnessLabel = computed(() => {
   if (!lastFetchedAt.value) return 'Journaux serveur'
@@ -192,11 +189,9 @@ function statusPill(status) {
   return 'at-pill--neutral'
 }
 
-// Libellé de la pill : statut brut (journal technique), sauf « Dégradé » (E3 L4)
-// pour qu'un run terminé-mais-en-échec ne se lise pas comme un succès.
-function statusLabel(status) {
-  return status === 'degraded' ? 'Dégradé' : status
-}
+// Libellé FR de la pill (D13-L4, partagé avec Monitoring) ; un statut inconnu
+// retombe sur sa valeur brute.
+const statusLabel = runStatusFr
 
 // Valeur d'une chip stats (D8) : nombres groupés fr-FR, booléens en toutes lettres
 // (le poids 700 de la classe --true porte la distinction, pas la couleur).
@@ -231,21 +226,11 @@ onMounted(() => {
   margin-bottom: var(--space-5);
 }
 
-/* ── Couture D10 : filet pleine largeur + eyebrow JOURNAUX, fraîcheur fer à droite. ── */
-.cr-seam {
+/* ── Fraîcheur des journaux, fer à droite. ── */
+.cr-fresh-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-25);
-  padding-top: var(--space-2);
+  justify-content: flex-end;
   margin-bottom: var(--space-4);
-  border-top: 1px solid var(--line);
-}
-.cr-eyebrow {
-  font: 600 var(--fs-nano)/1 var(--font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink-3);
 }
 .cr-fresh {
   font: 400 var(--fs-xs)/1 var(--font-mono);

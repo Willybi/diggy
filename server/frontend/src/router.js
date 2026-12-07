@@ -48,11 +48,18 @@ const routes = [
   { path: '/set/:id', component: SetDetailView, props: true },
   { path: '/album/:id', component: AlbumView, props: true },
   { path: '/artists', component: ArtistsView },
-  // Admin (D10) : onglet piloté par l'URL. `/admin` (nu ou bookmarké) redirige vers
-  // l'Aperçu ; un tab inconnu retombe sur « overview » côté vue. La redirection est
-  // déclarée AVANT la route paramétrée pour capter le chemin nu.
+  // Admin (D13) : onglet + sous-onglet pilotés par l'URL (`/admin/:tab/:sub?`).
+  // `/admin` (nu ou bookmarké) redirige vers l'Aperçu ; un tab inconnu retombe sur
+  // « overview » et un sous-onglet absent/inconnu sur le premier, côté vue. Les
+  // anciens onglets (IA à 9 onglets) redirigent vers leur nouvel emplacement — tous
+  // déclarés AVANT la route paramétrée pour capter ces chemins.
   { path: '/admin', redirect: '/admin/overview' },
-  { path: '/admin/:tab', component: AdminView },
+  { path: '/admin/cohorte', redirect: '/admin/artists/cohort' },
+  { path: '/admin/channels', redirect: '/admin/sources/channels' },
+  { path: '/admin/playlists', redirect: '/admin/sources/playlists' },
+  { path: '/admin/enrichment', redirect: '/admin/system/maintenance' },
+  { path: '/admin/observability', redirect: '/admin/system/health' },
+  { path: '/admin/:tab/:sub?', component: AdminView },
   { path: '/radar', component: RadarView },
   { path: '/collections', component: CollectionsView },
   { path: '/collections/:id', component: CollectionDetailView, props: true },
@@ -113,16 +120,17 @@ window.addEventListener('vite:preloadError', (event) => {
 // D9.c — prefetch du chunk d'une route au survol / focus de la nav. On dérive la
 // map path → loader lazy des routes existantes (pas de duplication d'imports) :
 // seules les vues chargées en lazy (`component` = fonction) y figurent ; les
-// redirects et HubView (chargé en dur) n'ont pas de chunk à précharger.
-const lazyLoaderByPath = new Map()
+// redirects et HubView (chargé en dur) n'ont pas de chunk à précharger. Exportée
+// pour les tests (résolution de l'alias `/admin`).
+export const lazyLoaderByPath = new Map()
 for (const route of routes) {
   if (typeof route.component === 'function') {
     lazyLoaderByPath.set(route.path, route.component)
   }
 }
 // La nav préfetche `/admin` (chemin nu), mais AdminView est porté par la route
-// paramétrée `/admin/:tab` → on alias le chemin nu sur le même loader pour que le
-// survol de l'entrée Admin précharge bien son chunk.
+// paramétrée `/admin/:tab/:sub?` → on alias le chemin nu sur le même loader pour que
+// le survol de l'entrée Admin précharge bien son chunk.
 lazyLoaderByPath.set('/admin', AdminView)
 
 // `prefetchRoute(path)` invoque UNE fois le loader de la route cible (dédup + catch

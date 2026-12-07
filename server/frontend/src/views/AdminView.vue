@@ -16,12 +16,28 @@
           }}</span>
         </button>
       </div>
+      <!-- Barre de sous-onglets (D13) : subordonnée à la barre principale, présente
+           seulement sur un onglet qui en a. Vrais liens (ctrl+clic natif). -->
+      <nav v-if="activeSubs.length" ref="subBar" class="subtab-bar" aria-label="Sous-onglets">
+        <RouterLink
+          v-for="sub in activeSubs"
+          :key="sub.id"
+          :to="`/admin/${activeTab}/${sub.id}`"
+          class="subtab-btn"
+          :class="{ active: activeSub === sub.id }"
+          :aria-current="activeSub === sub.id ? 'page' : undefined"
+        >
+          {{ sub.label }}
+          <span v-if="badgeFor(`${activeTab}/${sub.id}`) > 0" class="tab-badge">{{
+            fmtBadge(badgeFor(`${activeTab}/${sub.id}`))
+          }}</span>
+        </RouterLink>
+      </nav>
     </header>
 
-    <!-- Rendu groupé par onglet (D10 : IA à 6 onglets). Un onglet peut empiler
-         plusieurs composants — on ne fusionne PAS leurs templates. -->
+    <!-- Un seul composant de contenu monté à la fois, choisi par (onglet, sous-onglet). -->
     <AdminOverview
-      v-if="activeTab === 'overview'"
+      v-if="activeKey === 'overview'"
       :backlog="backlog"
       :loading="loadingBacklog"
       :error="errorBacklog && !backlog"
@@ -29,35 +45,28 @@
       @navigate="navigateTo"
     />
 
-    <template v-else-if="activeTab === 'artists'">
-      <AdminArtists />
-      <AdminFlags />
-    </template>
+    <AdminFlags v-else-if="activeKey === 'artists/flags'" />
+    <AdminArtists v-else-if="activeKey === 'artists/deezer'" />
+    <AdminCohort v-else-if="activeKey === 'artists/cohort'" />
 
-    <AdminCohort v-else-if="activeTab === 'cohorte'" />
+    <AdminSets v-else-if="activeKey === 'sets'" />
 
-    <AdminChannels v-else-if="activeTab === 'channels'" />
+    <AdminPlaylists v-else-if="activeKey === 'sources/playlists'" />
+    <AdminChannels v-else-if="activeKey === 'sources/channels'" />
 
-    <AdminPlaylists v-else-if="activeTab === 'playlists'" />
+    <AdminGenres v-else-if="activeKey === 'genres'" />
 
-    <AdminSets v-else-if="activeTab === 'sets'" />
-    <AdminGenres v-else-if="activeTab === 'genres'" />
-
-    <template v-else-if="activeTab === 'enrichment'">
-      <AdminBeatport />
-      <AdminEnrichmentActions />
-    </template>
-
-    <template v-else-if="activeTab === 'observability'">
-      <AdminMonitoring />
-      <AdminCrawl />
-      <AdminAuditLog />
-    </template>
+    <AdminMonitoring v-else-if="activeKey === 'system/health'" />
+    <AdminCoverage v-else-if="activeKey === 'system/coverage'" />
+    <AdminCrawl v-else-if="activeKey === 'system/logs'" />
+    <AdminDlq v-else-if="activeKey === 'system/dlq'" />
+    <AdminAuditLog v-else-if="activeKey === 'system/audit'" />
+    <AdminMaintenance v-else-if="activeKey === 'system/maintenance'" />
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '../utils/api.js'
 import AdminOverview from '../components/admin/AdminOverview.vue'
@@ -68,64 +77,132 @@ import AdminChannels from '../components/admin/AdminChannels.vue'
 import AdminPlaylists from '../components/admin/AdminPlaylists.vue'
 import AdminSets from '../components/admin/AdminSets.vue'
 import AdminGenres from '../components/admin/AdminGenres.vue'
-import AdminBeatport from '../components/admin/AdminBeatport.vue'
-import AdminEnrichmentActions from '../components/admin/AdminEnrichmentActions.vue'
+import AdminMaintenance from '../components/admin/AdminMaintenance.vue'
 import AdminMonitoring from '../components/admin/AdminMonitoring.vue'
+import AdminCoverage from '../components/admin/AdminCoverage.vue'
 import AdminCrawl from '../components/admin/AdminCrawl.vue'
+import AdminDlq from '../components/admin/AdminDlq.vue'
 import AdminAuditLog from '../components/admin/AdminAuditLog.vue'
 
-// IA à 9 onglets (D10 + C14.a + C14.b + C15.0). Chaque onglet monte un ou plusieurs composants (cf. template) :
-//   overview       → AdminOverview
-//   artists        → AdminArtists + AdminFlags (l'ancien onglet Flags est absorbé ici)
-//   cohorte        → AdminCohort (C14.a : cohorte d'artistes dérivée — veille Deezer)
-//   channels       → AdminChannels (C14.b : chaînes YouTube surveillées — veille de sets)
-//   playlists      → AdminPlaylists (C15.0 : playlists éditoriales découvertes — curation)
-//   sets           → AdminSets
-//   genres         → AdminGenres
-//   enrichment     → AdminBeatport + AdminEnrichmentActions (ancien onglet Beatport absorbé)
-//   observability  → AdminMonitoring + AdminCrawl + AdminAuditLog
+// IA à 6 onglets + sous-onglets (D13), adressée par l'URL `/admin/:tab/:sub?`.
+// Un seul composant de contenu monté à la fois (cf. template) :
+//   overview                → AdminOverview
+//   artists  / flags        → AdminFlags
+//            / deezer       → AdminArtists (liaison Deezer)
+//            / cohort       → AdminCohort (C14.a : cohorte dérivée — veille Deezer)
+//   sets                    → AdminSets
+//   sources  / playlists    → AdminPlaylists (C15.0 : playlists éditoriales découvertes)
+//            / channels     → AdminChannels (C14.b : chaînes YouTube surveillées)
+//   genres                  → AdminGenres
+//   system   / health       → AdminMonitoring
+//            / coverage     → AdminCoverage
+//            / logs         → AdminCrawl
+//            / dlq          → AdminDlq
+//            / audit        → AdminAuditLog
+//            / maintenance  → AdminMaintenance
+// Les anciens onglets (cohorte, channels, playlists, enrichment, observability) sont
+// redirigés par router.js vers leur nouvel emplacement.
 const tabs = [
   { id: 'overview', label: 'Aperçu' },
-  { id: 'artists', label: 'Artistes' },
-  { id: 'cohorte', label: 'Cohorte' },
-  { id: 'channels', label: 'Chaînes' },
-  { id: 'playlists', label: 'Playlists' },
+  {
+    id: 'artists',
+    label: 'Artistes',
+    subs: [
+      { id: 'flags', label: 'Flags' },
+      { id: 'deezer', label: 'Liaison Deezer' },
+      { id: 'cohort', label: 'Cohorte' },
+    ],
+  },
   { id: 'sets', label: 'Sets' },
+  {
+    id: 'sources',
+    label: 'Sources',
+    subs: [
+      { id: 'playlists', label: 'Playlists' },
+      { id: 'channels', label: 'Chaînes YouTube' },
+    ],
+  },
   { id: 'genres', label: 'Genres' },
-  { id: 'enrichment', label: 'Enrichissement' },
-  { id: 'observability', label: 'Observabilité' },
+  {
+    id: 'system',
+    label: 'Système',
+    subs: [
+      { id: 'health', label: 'Santé' },
+      { id: 'coverage', label: 'Couverture' },
+      { id: 'logs', label: 'Journaux' },
+      { id: 'dlq', label: 'DLQ' },
+      { id: 'audit', label: 'Audit' },
+      { id: 'maintenance', label: 'Maintenance' },
+    ],
+  },
 ]
-const TAB_IDS = tabs.map((t) => t.id)
+const TAB_BY_ID = Object.fromEntries(tabs.map((t) => [t.id, t]))
 
 const route = useRoute()
 const router = useRouter()
 const tabBar = ref(null)
+const subBar = ref(null)
 
-// L'onglet actif est piloté par l'URL (`/admin/:tab`). Une valeur absente ou
-// inconnue retombe sur « overview » (aucune 404 sur un tab périmé/bookmarké).
+// L'onglet actif est piloté par l'URL. Une valeur absente ou inconnue retombe sur
+// « overview » (aucune 404 sur un tab périmé/bookmarké).
 const activeTab = computed(() => {
   const t = route.params.tab
-  return TAB_IDS.includes(t) ? t : 'overview'
+  return TAB_BY_ID[t] ? t : 'overview'
 })
+const activeSubs = computed(() => TAB_BY_ID[activeTab.value].subs || [])
+
+// Sous-onglet actif : valide pour l'onglet, sinon le premier (rendu immédiat, le
+// watcher ci-dessous corrige l'URL). Un `sub` sur un onglet sans sous-onglet est ignoré.
+const activeSub = computed(() => {
+  const subs = activeSubs.value
+  if (!subs.length) return null
+  const s = route.params.sub
+  return subs.some((x) => x.id === s) ? s : subs[0].id
+})
+const activeKey = computed(() =>
+  activeSub.value ? `${activeTab.value}/${activeSub.value}` : activeTab.value,
+)
+
+// Onglet à sous-onglets sans `sub` (ou `sub` inconnu) → on remplace l'URL par celle
+// de son premier sous-onglet (replace : pas d'entrée d'historique fantôme).
+watch(
+  () => [activeTab.value, route.params.sub],
+  ([tab, sub]) => {
+    if (!activeSubs.value.length || sub === activeSub.value) return
+    router.replace(`/admin/${tab}/${activeSub.value}`)
+  },
+  { immediate: true },
+)
+
+// Chemin d'un onglet : directement son premier sous-onglet s'il en a.
+function tabPath(id) {
+  const subs = TAB_BY_ID[id].subs
+  return subs ? `/admin/${id}/${subs[0].id}` : `/admin/${id}`
+}
 
 // Clic direct sur un onglet : on pousse l'URL, l'onglet actif suit la route.
 function selectTab(id) {
   if (id === activeTab.value) return
-  router.push('/admin/' + id)
+  router.push(tabPath(id))
 }
 
-// Navigation PROGRAMMATIQUE (clic sur une carte de renvoi de l'Aperçu) : l'onglet
-// cible peut être hors-écran en mobile → on l'amène dans la vue de la barre après
-// que la route (donc la classe .active) soit résolue.
-async function navigateTo(id) {
-  await router.push('/admin/' + id)
-  await nextTick()
-  const bar = tabBar.value
+// Amène l'élément actif d'une barre scrollable dans la vue (mobile).
+function scrollActiveIntoBar(bar, selector) {
   if (!bar || typeof bar.scrollBy !== 'function') return
-  const active = bar.querySelector('.tab-btn.active')
+  const active = bar.querySelector(selector)
   if (!active) return
   const delta = active.getBoundingClientRect().left - bar.getBoundingClientRect().left - 16
   bar.scrollBy({ left: delta, behavior: 'smooth' })
+}
+
+// Navigation PROGRAMMATIQUE (carte de renvoi de l'Aperçu) : `path` = 'tab' ou
+// 'tab/sub' (ex. 'system/dlq'). L'onglet cible peut être hors-écran en mobile → on
+// l'amène dans la vue de la barre une fois la route (donc la classe .active) résolue.
+async function navigateTo(path) {
+  await router.push('/admin/' + path)
+  await nextTick()
+  scrollActiveIntoBar(tabBar.value, '.tab-btn.active')
+  scrollActiveIntoBar(subBar.value, '.subtab-btn.active')
 }
 
 // ── Backlog (A8) : un seul fetch alimente ET les badges d'onglets ET l'Aperçu. ──
@@ -147,27 +224,34 @@ async function loadBacklog() {
 }
 onMounted(loadBacklog)
 
-// Badge d'onglet = files d'ACTION HUMAINE portées par l'onglet, rien d'autre. Les
-// backlogs qui se drainent AUTOMATIQUEMENT la nuit (Beatport, Deezer, genres,
-// artistes à lier/sans pochette, recrawl sets, playlists dues) ne sont PAS badgés :
-// un badge dessus serait du bruit permanent. On ne compte que ce qui demande une
-// revue/décision réellement visible dans l'onglet. Aperçu n'en porte jamais.
-// Masqué à 0 et tant que le backlog n'est pas chargé (backlog null → tout à 0).
-//   artists        = artist_flags.pending  (flags artistes à valider)
-//   sets           = sets.flags_pending    (set-flags de dédup à revoir)
-//   observability  = crawl.dlq             (entrées DLQ à inspecter ; dlq null si Redis down → 0)
-//   genres / enrichment / overview → aucun badge (backlogs auto uniquement).
+// Badge = files d'ACTION HUMAINE portées par l'onglet, rien d'autre. Les backlogs
+// qui se drainent AUTOMATIQUEMENT (Beatport, Deezer, genres, artistes à lier/sans
+// pochette, recrawl sets, playlists dues) ne sont PAS badgés : ce serait du bruit
+// permanent. Masqué à 0 et tant que le backlog n'est pas chargé (null → tout à 0).
+// Clé = id d'onglet, ou 'tab/sub' pour le sous-onglet qui porte la file :
+//   artists, artists/flags        = artist_flags.pending        (flags artistes à valider)
+//   sets                          = sets.flags_pending          (set-flags de dédup à revoir)
+//   sources, sources/playlists    = playlists.candidates_pending (playlists découvertes à trier)
+//   system, system/dlq            = crawl.dlq                   (DLQ ; null si Redis down → 0)
+//   overview / genres → aucun badge.
 const badges = computed(() => {
   const b = backlog.value
   if (!b) return {}
+  const artistFlags = b.artist_flags?.pending || 0
+  const candidates = b.playlists?.candidates_pending || 0
+  const dlq = b.crawl?.dlq || 0
   return {
-    artists: b.artist_flags?.pending || 0,
+    artists: artistFlags,
+    'artists/flags': artistFlags,
     sets: b.sets?.flags_pending || 0,
-    observability: b.crawl?.dlq || 0,
+    sources: candidates,
+    'sources/playlists': candidates,
+    system: dlq,
+    'system/dlq': dlq,
   }
 })
-function badgeFor(id) {
-  return badges.value[id] || 0
+function badgeFor(key) {
+  return badges.value[key] || 0
 }
 // Repère, pas donnée : abrégé au-delà de 9 999 (42 031 → « 42,0 k »).
 function fmtBadge(n) {
@@ -251,5 +335,53 @@ function fmtBadge(n) {
 .tab-btn.active .tab-badge {
   background: var(--accent-soft);
   color: var(--accent-ink);
+}
+
+/* Sous-onglets (D13) : subordonnés à la barre principale — plus petits, pilule
+   neutre sur l'actif, AUCUN accent. Même règle de défilement que .tab-bar. */
+.subtab-bar {
+  display: flex;
+  gap: var(--space-1);
+  margin-top: var(--space-3);
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+}
+.subtab-bar::-webkit-scrollbar {
+  display: none;
+}
+.subtab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-15);
+  flex: none;
+  white-space: nowrap;
+  scroll-snap-align: start;
+  padding: var(--space-15) var(--space-3);
+  border-radius: var(--r-pill);
+  color: var(--ink-3);
+  font: 500 var(--fs-xs)/1 var(--font-ui);
+  text-decoration: none;
+  transition:
+    color 0.12s,
+    background-color 0.12s;
+}
+.subtab-btn:hover {
+  color: var(--ink);
+}
+.subtab-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.subtab-btn.active {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+/* Mobile : cible tactile 44 px (la pilule garde son padding visuel). */
+@container (max-width: 639px) {
+  .subtab-btn {
+    min-height: var(--touch-min);
+  }
 }
 </style>

@@ -1,26 +1,29 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises, RouterLinkStub } from '@vue/test-utils'
 
-// D10 : l'IA admin est passée de 8 onglets en v-if (zéro URL) à 6 onglets
-// URL-adressables (`/admin/:tab`). Ce fichier remplace LÉGITIMEMENT l'ancien test
-// 8-onglets — l'IA a volontairement changé (onglets Flags/Beatport/Crawl/Monitoring
-// fusionnés dans Artistes/Enrichissement/Observabilité).
+// D13-L6 : l'IA admin passe de 9 onglets plats à 6 onglets dont 3 portent des
+// sous-onglets, adressés par `/admin/:tab/:sub?`. Ce fichier remplace LÉGITIMEMENT
+// l'ancien test 9-onglets — l'IA a volontairement changé (Cohorte → Artistes,
+// Chaînes + Playlists → Sources, Enrichissement + Observabilité → Système, un seul
+// composant de contenu monté à la fois).
 //
-// AdminView lit l'onglet actif dans la route et pousse `/admin/:tab` au clic ou sur
-// l'événement `navigate` de l'Aperçu → on mocke vue-router (useRoute/useRouter,
-// pattern LoginCallbackView.test.js). On mocke aussi l'API (le fetch backlog du
-// montage) et on stub les panneaux pour que leurs propres montages ne tirent pas
-// d'appel réseau.
+// AdminView lit onglet/sous-onglet dans la route, pousse au clic d'onglet ou sur
+// l'événement `navigate` de l'Aperçu, et `replace` vers le premier sous-onglet quand
+// il manque → on mocke vue-router (useRoute/useRouter, pattern LoginCallbackView).
+// vue-router étant mocké, <RouterLink> ne se résout pas : RouterLinkStub est
+// enregistré via `global.components` (cf. pitfall Vitest de CLAUDE.md). On mocke
+// aussi l'API (fetch backlog du montage) et on stub les panneaux.
 const { apiMock } = vi.hoisted(() => ({ apiMock: { get: vi.fn() } }))
 vi.mock('../../utils/api.js', () => ({ default: apiMock }))
 
-const { routeState, pushMock } = vi.hoisted(() => ({
+const { routeState, pushMock, replaceMock } = vi.hoisted(() => ({
   routeState: { value: { params: {} } },
   pushMock: vi.fn(),
+  replaceMock: vi.fn(),
 }))
 vi.mock('vue-router', () => ({
   useRoute: () => routeState.value,
-  useRouter: () => ({ push: pushMock }),
+  useRouter: () => ({ push: pushMock, replace: replaceMock }),
 }))
 
 import AdminView from '../../views/AdminView.vue'
@@ -36,11 +39,11 @@ function backlogFixture() {
     artist_flags: { pending: 0 },
     genres: { unclassified: 42031, mappings_unmapped: 0 },
     crawl: { playlists_due: 56, dlq: 0 },
+    playlists: { candidates_pending: 0 },
   }
 }
 
-// Chaque panneau est stubbé par un div identifiable — un onglet peut en empiler
-// plusieurs (Artistes = Artistes + Flags, etc.).
+// Chaque panneau est stubbé par un div identifiable.
 const STUBS = {
   AdminOverview: { template: '<div class="stub-overview"></div>' },
   AdminArtists: { template: '<div class="stub-artists"></div>' },
@@ -50,23 +53,39 @@ const STUBS = {
   AdminPlaylists: { template: '<div class="stub-playlists"></div>' },
   AdminSets: { template: '<div class="stub-sets"></div>' },
   AdminGenres: { template: '<div class="stub-genres"></div>' },
-  AdminBeatport: { template: '<div class="stub-beatport"></div>' },
-  AdminEnrichmentActions: { template: '<div class="stub-enrich-actions"></div>' },
+  AdminMaintenance: { template: '<div class="stub-maintenance"></div>' },
   AdminMonitoring: { template: '<div class="stub-monitoring"></div>' },
+  AdminCoverage: { template: '<div class="stub-coverage"></div>' },
   AdminCrawl: { template: '<div class="stub-crawl"></div>' },
+  AdminDlq: { template: '<div class="stub-dlq"></div>' },
   AdminAuditLog: { template: '<div class="stub-audit"></div>' },
 }
+const ALL_STUB_CLASSES = Object.values(STUBS).map((s) => s.template.match(/stub-[a-z]+/)[0])
 
 const norm = (s) => s.replace(/\s/g, '')
 const tabByLabel = (wrapper, label) =>
   wrapper.findAll('.tab-btn').find((b) => b.text().includes(label))
+const subByLabel = (wrapper, label) =>
+  wrapper.findAll('.subtab-btn').find((b) => b.text().includes(label))
 
 // `tab` non défini → route sans param → activeTab retombe sur « overview ».
-async function mountView(tab) {
-  if (tab !== undefined) routeState.value = { params: { tab } }
-  const wrapper = mount(AdminView, { global: { stubs: STUBS } })
+async function mountView(tab, sub) {
+  if (tab !== undefined) {
+    routeState.value = { params: sub === undefined ? { tab } : { tab, sub } }
+  }
+  const wrapper = mount(AdminView, {
+    global: { stubs: STUBS, components: { RouterLink: RouterLinkStub } },
+  })
   await flushPromises()
   return wrapper
+}
+
+async function mountWithBacklog(mutate) {
+  const b = backlogFixture()
+  mutate(b)
+  apiMock.get.mockReset()
+  apiMock.get.mockResolvedValue({ data: b })
+  return mountView()
 }
 
 describe('AdminView', () => {
@@ -74,6 +93,7 @@ describe('AdminView', () => {
     apiMock.get.mockReset()
     apiMock.get.mockResolvedValue({ data: backlogFixture() })
     pushMock.mockReset()
+    replaceMock.mockReset()
     routeState.value = { params: {} }
   })
 
@@ -83,89 +103,114 @@ describe('AdminView', () => {
     expect(apiMock.get).toHaveBeenCalledTimes(1)
   })
 
-  // C15.0 : 9e onglet « Playlists » (curation des playlists découvertes), inséré
-  // volontairement juste après « Chaînes » — la liste figée passe de 8 à 9.
-  it('renders the 9 tabs of the IA in order', async () => {
+  it('renders the 6 tabs of the IA in order', async () => {
     const wrapper = await mountView()
-    const texts = wrapper.findAll('.tab-btn').map((b) => b.text())
-    expect(texts).toHaveLength(9)
-    expect(texts[0]).toContain('Aperçu')
-    expect(texts[1]).toContain('Artistes')
-    expect(texts[2]).toContain('Cohorte')
-    expect(texts[3]).toContain('Chaînes')
-    expect(texts[4]).toContain('Playlists')
-    expect(texts[5]).toContain('Sets')
-    expect(texts[6]).toContain('Genres')
-    expect(texts[7]).toContain('Enrichissement')
-    expect(texts[8]).toContain('Observabilité')
+    // Le badge (Sets = 158 dans le fixture) est retiré du libellé comparé.
+    const texts = wrapper.findAll('.tab-btn').map((b) => b.text().replace(/\s*\d+$/, ''))
+    expect(texts).toEqual(['Aperçu', 'Artistes', 'Sets', 'Sources', 'Genres', 'Système'])
   })
 
-  it('lands on the Aperçu tab by default (no tab param)', async () => {
+  it('lands on the Aperçu tab by default (no tab param), without a sub-tab bar', async () => {
     const wrapper = await mountView()
     expect(wrapper.find('.stub-overview').exists()).toBe(true)
-    expect(wrapper.find('.stub-artists').exists()).toBe(false)
-    const first = wrapper.findAll('.tab-btn')[0]
-    expect(first.text()).toContain('Aperçu')
-    expect(first.classes()).toContain('active')
-  })
-
-  it('reads the active tab from the route param', async () => {
-    const wrapper = await mountView('genres')
-    expect(wrapper.find('.stub-genres').exists()).toBe(true)
-    expect(wrapper.find('.stub-overview').exists()).toBe(false)
-    expect(tabByLabel(wrapper, 'Genres').classes()).toContain('active')
+    expect(wrapper.findAll('.tab-btn')[0].classes()).toContain('active')
+    expect(wrapper.find('.subtab-bar').exists()).toBe(false)
+    expect(replaceMock).not.toHaveBeenCalled()
   })
 
   it('falls back to Aperçu for an unknown tab param', async () => {
     const wrapper = await mountView('does-not-exist')
     expect(wrapper.find('.stub-overview').exists()).toBe(true)
     expect(wrapper.findAll('.tab-btn')[0].classes()).toContain('active')
+    expect(replaceMock).not.toHaveBeenCalled()
   })
 
-  it('stacks Artistes + Flags on the artists tab', async () => {
-    const wrapper = await mountView('artists')
-    expect(wrapper.find('.stub-artists').exists()).toBe(true)
+  // Chaque (onglet, sous-onglet) monte EXACTEMENT un composant de contenu.
+  it.each([
+    ['overview', undefined, 'stub-overview'],
+    ['artists', 'flags', 'stub-flags'],
+    ['artists', 'deezer', 'stub-artists'],
+    ['artists', 'cohort', 'stub-cohort'],
+    ['sets', undefined, 'stub-sets'],
+    ['sources', 'playlists', 'stub-playlists'],
+    ['sources', 'channels', 'stub-channels'],
+    ['genres', undefined, 'stub-genres'],
+    ['system', 'health', 'stub-monitoring'],
+    ['system', 'coverage', 'stub-coverage'],
+    ['system', 'logs', 'stub-crawl'],
+    ['system', 'dlq', 'stub-dlq'],
+    ['system', 'audit', 'stub-audit'],
+    ['system', 'maintenance', 'stub-maintenance'],
+  ])('/admin/%s/%s mounts only %s', async (tab, sub, stub) => {
+    const wrapper = await mountView(tab, sub)
+    const mounted = ALL_STUB_CLASSES.filter((c) => wrapper.find(`.${c}`).exists())
+    expect(mounted).toEqual([stub])
+    expect(wrapper.find('.tab-btn.active').exists()).toBe(true)
+    expect(replaceMock).not.toHaveBeenCalled()
+  })
+
+  it('renders the sub-tab bar of the active tab with real links', async () => {
+    const wrapper = await mountView('system', 'dlq')
+    const subs = wrapper.findAll('.subtab-btn')
+    expect(subs.map((s) => s.text())).toEqual([
+      'Santé',
+      'Couverture',
+      'Journaux',
+      'DLQ',
+      'Audit',
+      'Maintenance',
+    ])
+    const links = wrapper.findAllComponents(RouterLinkStub)
+    expect(links.map((l) => l.props('to'))).toEqual([
+      '/admin/system/health',
+      '/admin/system/coverage',
+      '/admin/system/logs',
+      '/admin/system/dlq',
+      '/admin/system/audit',
+      '/admin/system/maintenance',
+    ])
+    expect(subByLabel(wrapper, 'DLQ').classes()).toContain('active')
+    expect(subByLabel(wrapper, 'DLQ').attributes('aria-current')).toBe('page')
+    expect(subByLabel(wrapper, 'Santé').classes()).not.toContain('active')
+  })
+
+  it.each([
+    ['artists', ['Flags', 'Liaison Deezer', 'Cohorte']],
+    ['sources', ['Playlists', 'Chaînes YouTube']],
+  ])('lists the sub-tabs of %s', async (tab, labels) => {
+    const wrapper = await mountView(tab, undefined)
+    expect(wrapper.findAll('.subtab-btn').map((s) => s.text())).toEqual(labels)
+  })
+
+  it('replaces to the first sub-tab when the sub is missing (and renders it)', async () => {
+    const wrapper = await mountView('system')
+    expect(replaceMock).toHaveBeenCalledWith('/admin/system/health')
+    expect(wrapper.find('.stub-monitoring').exists()).toBe(true)
+  })
+
+  it('replaces to the first sub-tab when the sub is unknown', async () => {
+    const wrapper = await mountView('artists', 'nope')
+    expect(replaceMock).toHaveBeenCalledWith('/admin/artists/flags')
     expect(wrapper.find('.stub-flags').exists()).toBe(true)
   })
 
-  it('mounts AdminCohort on the cohorte tab', async () => {
-    const wrapper = await mountView('cohorte')
-    expect(wrapper.find('.stub-cohort').exists()).toBe(true)
-    expect(wrapper.find('.stub-artists').exists()).toBe(false)
-    expect(tabByLabel(wrapper, 'Cohorte').classes()).toContain('active')
+  it('ignores a sub given on a tab without sub-tabs', async () => {
+    const wrapper = await mountView('genres', 'whatever')
+    expect(wrapper.find('.stub-genres').exists()).toBe(true)
+    expect(wrapper.find('.subtab-bar').exists()).toBe(false)
+    expect(replaceMock).not.toHaveBeenCalled()
   })
 
-  it('mounts AdminChannels on the channels tab', async () => {
-    const wrapper = await mountView('channels')
-    expect(wrapper.find('.stub-channels').exists()).toBe(true)
-    expect(wrapper.find('.stub-cohort').exists()).toBe(false)
-    expect(tabByLabel(wrapper, 'Chaînes').classes()).toContain('active')
-  })
-
-  it('mounts AdminPlaylists on the playlists tab', async () => {
-    const wrapper = await mountView('playlists')
-    expect(wrapper.find('.stub-playlists').exists()).toBe(true)
-    expect(wrapper.find('.stub-channels').exists()).toBe(false)
-    expect(tabByLabel(wrapper, 'Playlists').classes()).toContain('active')
-  })
-
-  it('stacks Beatport + EnrichmentActions on the enrichment tab', async () => {
-    const wrapper = await mountView('enrichment')
-    expect(wrapper.find('.stub-beatport').exists()).toBe(true)
-    expect(wrapper.find('.stub-enrich-actions').exists()).toBe(true)
-  })
-
-  it('stacks Monitoring + Crawl + AuditLog on the observability tab', async () => {
-    const wrapper = await mountView('observability')
-    expect(wrapper.find('.stub-monitoring').exists()).toBe(true)
-    expect(wrapper.find('.stub-crawl').exists()).toBe(true)
-    expect(wrapper.find('.stub-audit').exists()).toBe(true)
-  })
-
-  it('pushes /admin/:tab when a tab is clicked', async () => {
+  it('pushes the first sub-tab path when a tab with sub-tabs is clicked', async () => {
     const wrapper = await mountView()
-    await tabByLabel(wrapper, 'Artistes').trigger('click')
-    expect(pushMock).toHaveBeenCalledWith('/admin/artists')
+    await tabByLabel(wrapper, 'Système').trigger('click')
+    expect(pushMock).toHaveBeenCalledWith('/admin/system/health')
+  })
+
+  it('pushes /admin/:tab when a tab without sub-tabs is clicked', async () => {
+    const wrapper = await mountView()
+    await tabByLabel(wrapper, 'Sets').trigger('click')
+    expect(pushMock).toHaveBeenCalledWith('/admin/sets')
   })
 
   it('does not re-push when the already-active tab is clicked', async () => {
@@ -174,85 +219,95 @@ describe('AdminView', () => {
     expect(pushMock).not.toHaveBeenCalled()
   })
 
-  // Nav PROGRAMMATIQUE (une carte de renvoi de l'Aperçu émet `navigate`) → push de
-  // l'URL cible. Le smooth-scroll a besoin du layout → non asserté ici.
-  it('pushes the target route on a programmatic navigate', async () => {
+  // Nav PROGRAMMATIQUE (une carte de renvoi de l'Aperçu émet `navigate` avec un
+  // chemin 'tab' ou 'tab/sub'). Le smooth-scroll a besoin du layout → non asserté.
+  it('pushes a tab/sub path on a programmatic navigate', async () => {
     const wrapper = await mountView()
-    wrapper.findComponent(AdminOverview).vm.$emit('navigate', 'observability')
+    wrapper.findComponent(AdminOverview).vm.$emit('navigate', 'system/dlq')
     await flushPromises()
-    expect(pushMock).toHaveBeenCalledWith('/admin/observability')
+    expect(pushMock).toHaveBeenCalledWith('/admin/system/dlq')
   })
 
-  // Sémantique des badges REVUE (volontaire) : un badge ne compte plus QUE les files
-  // d'action humaine (flags artistes, set-flags de dédup, DLQ) — les backlogs qui se
-  // drainent automatiquement la nuit (Beatport, genres, artistes à lier/sans pochette,
-  // recrawl sets, playlists dues) ne sont plus badgés. Le fixture existant a
-  // artist_flags.pending=0 et sets.flags_pending=158 → seul Sets porte un badge.
-  it('badges only the human-action queues (flags artistes, set-flags, DLQ)', async () => {
+  it('pushes a bare tab path on a programmatic navigate', async () => {
     const wrapper = await mountView()
-    // artists = artist_flags.pending 0 → masqué · sets = flags_pending 158 ·
-    // observability = dlq 0 → masqué · genres/enrichment/overview → jamais de badge.
-    expect(norm(tabByLabel(wrapper, 'Sets').find('.tab-badge').text())).toBe('158')
-    // Seul Sets porte un badge ici (les autres files d'action sont à 0).
-    expect(wrapper.findAll('.tab-badge')).toHaveLength(1)
-    expect(tabByLabel(wrapper, 'Artistes').find('.tab-badge').exists()).toBe(false)
-    expect(tabByLabel(wrapper, 'Enrichissement').find('.tab-badge').exists()).toBe(false)
-    expect(tabByLabel(wrapper, 'Genres').find('.tab-badge').exists()).toBe(false)
-    expect(tabByLabel(wrapper, 'Observabilité').find('.tab-badge').exists()).toBe(false)
-    expect(tabByLabel(wrapper, 'Aperçu').find('.tab-badge').exists()).toBe(false)
+    wrapper.findComponent(AdminOverview).vm.$emit('navigate', 'sets')
+    await flushPromises()
+    expect(pushMock).toHaveBeenCalledWith('/admin/sets')
   })
 
-  it('badges the Artistes tab with artist_flags.pending only', async () => {
+  // Un badge ne compte QUE les files d'action humaine (flags artistes, set-flags de
+  // dédup, playlists candidates, DLQ). Le fixture a seulement sets.flags_pending=158.
+  it('badges only the human-action queues', async () => {
+    const wrapper = await mountView()
+    expect(norm(tabByLabel(wrapper, 'Sets').find('.tab-badge').text())).toBe('158')
+    expect(wrapper.findAll('.tab-badge')).toHaveLength(1)
+    for (const label of ['Aperçu', 'Artistes', 'Sources', 'Genres', 'Système']) {
+      expect(tabByLabel(wrapper, label).find('.tab-badge').exists()).toBe(false)
+    }
+  })
+
+  it('badges Artistes and its Flags sub-tab with artist_flags.pending', async () => {
     const b = backlogFixture()
     b.artist_flags.pending = 12
     apiMock.get.mockReset()
     apiMock.get.mockResolvedValue({ data: b })
-    const wrapper = await mountView()
-    // 12 flags artistes à valider — to_link/no_artwork (backlogs auto) ne comptent plus.
+    const wrapper = await mountView('artists', 'cohort')
     expect(norm(tabByLabel(wrapper, 'Artistes').find('.tab-badge').text())).toBe('12')
+    expect(norm(subByLabel(wrapper, 'Flags').find('.tab-badge').text())).toBe('12')
+    expect(subByLabel(wrapper, 'Cohorte').find('.tab-badge').exists()).toBe(false)
+    expect(subByLabel(wrapper, 'Liaison Deezer').find('.tab-badge').exists()).toBe(false)
   })
 
-  it('abbreviates a large action-queue badge above 9 999', async () => {
+  it('badges Sources and its Playlists sub-tab with playlists.candidates_pending', async () => {
     const b = backlogFixture()
-    b.sets.flags_pending = 42031
+    b.playlists.candidates_pending = 49
     apiMock.get.mockReset()
     apiMock.get.mockResolvedValue({ data: b })
-    const wrapper = await mountView()
-    expect(tabByLabel(wrapper, 'Sets').find('.tab-badge').text()).toBe('42,0 k')
+    const wrapper = await mountView('sources', 'channels')
+    expect(norm(tabByLabel(wrapper, 'Sources').find('.tab-badge').text())).toBe('49')
+    expect(norm(subByLabel(wrapper, 'Playlists').find('.tab-badge').text())).toBe('49')
+    expect(subByLabel(wrapper, 'Chaînes YouTube').find('.tab-badge').exists()).toBe(false)
   })
 
-  it('hides a badge whose count is 0', async () => {
-    const b = backlogFixture()
-    b.sets.flags_pending = 0
-    apiMock.get.mockReset()
-    apiMock.get.mockResolvedValue({ data: b })
-    const wrapper = await mountView()
-    expect(tabByLabel(wrapper, 'Sets').find('.tab-badge').exists()).toBe(false)
-  })
-
-  it('badges the Observabilité tab with the DLQ count', async () => {
+  it('badges Système and its DLQ sub-tab with the DLQ count', async () => {
     const b = backlogFixture()
     b.crawl.dlq = 7
     apiMock.get.mockReset()
     apiMock.get.mockResolvedValue({ data: b })
-    const wrapper = await mountView()
-    expect(norm(tabByLabel(wrapper, 'Observabilité').find('.tab-badge').text())).toBe('7')
+    const wrapper = await mountView('system', 'health')
+    expect(norm(tabByLabel(wrapper, 'Système').find('.tab-badge').text())).toBe('7')
+    expect(norm(subByLabel(wrapper, 'DLQ').find('.tab-badge').text())).toBe('7')
+    expect(subByLabel(wrapper, 'Santé').find('.tab-badge').exists()).toBe(false)
   })
 
-  it('treats a null DLQ (Redis down) as 0 in the observability badge', async () => {
+  it('abbreviates a large action-queue badge above 9 999', async () => {
+    const wrapper = await mountWithBacklog((b) => {
+      b.sets.flags_pending = 42031
+    })
+    expect(tabByLabel(wrapper, 'Sets').find('.tab-badge').text()).toBe('42,0 k')
+  })
+
+  it('hides a badge whose count is 0', async () => {
+    const wrapper = await mountWithBacklog((b) => {
+      b.sets.flags_pending = 0
+    })
+    expect(tabByLabel(wrapper, 'Sets').find('.tab-badge').exists()).toBe(false)
+  })
+
+  it('treats a null DLQ (Redis down) as 0 on Système and DLQ', async () => {
     const b = backlogFixture()
     b.crawl.dlq = null
     apiMock.get.mockReset()
     apiMock.get.mockResolvedValue({ data: b })
-    const wrapper = await mountView()
-    // dlq null → 0 → pas de badge, pas de NaN.
-    expect(tabByLabel(wrapper, 'Observabilité').find('.tab-badge').exists()).toBe(false)
+    const wrapper = await mountView('system', 'dlq')
+    expect(tabByLabel(wrapper, 'Système').find('.tab-badge').exists()).toBe(false)
+    expect(subByLabel(wrapper, 'DLQ').find('.tab-badge').exists()).toBe(false)
   })
 
-  it('shows no badges while the backlog fails to load', async () => {
+  it('shows no badges (tabs nor sub-tabs) while the backlog is not loaded', async () => {
     apiMock.get.mockReset()
     apiMock.get.mockRejectedValue(new Error('boom'))
-    const wrapper = await mountView()
+    const wrapper = await mountView('system', 'dlq')
     expect(wrapper.findAll('.tab-badge')).toHaveLength(0)
   })
 })

@@ -1,4 +1,5 @@
 """Tests for /api/admin/playlists endpoints (C15.0, L5 — discovery curation)."""
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -59,6 +60,7 @@ class TestPlaylistDiscoveryAuth:
         [
             ("get", "/api/admin/playlists/candidates"),
             ("get", "/api/admin/playlists/auto"),
+            ("get", "/api/admin/playlists/manual"),
             ("get", "/api/admin/playlists/dismissed"),
             ("post", "/api/admin/playlists/discover"),
             ("post", "/api/admin/playlists/candidates/1/accept"),
@@ -144,6 +146,48 @@ class TestAutoAndDismissedLists:
         r = await admin_client.get("/api/admin/playlists/auto?limit=2&offset=2")
         assert r.json()["total"] == 3
         assert len(r.json()["items"]) == 1
+
+    async def test_manual_lists_only_watched_manual(self, admin_client, db):
+        await _watched(db, "manual1", origin="manual", signals={"note": 1})
+        await _watched(db, "manual-retired", origin="manual", watched=False)
+        await _watched(db, "auto1", origin="auto")
+        await db.commit()
+
+        r = await admin_client.get("/api/admin/playlists/manual")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["total"] == 1
+        item = data["items"][0]
+        assert item["external_id"] == "manual1"
+        assert item["origin"] == "manual"
+        assert item["watched"] is True
+        assert item["signals"] == {"note": 1}
+
+    async def test_manual_newest_first_and_pagination(self, admin_client, db):
+        base = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        rows = []
+        for i in range(4):
+            row = await _watched(db, f"m{i}", origin="manual")
+            row.created_at = base + timedelta(days=i)
+            rows.append(row)
+        # Same created_at as m3 → id desc tie-break puts the later row first.
+        tie = await _watched(db, "m-tie", origin="manual")
+        tie.created_at = rows[3].created_at
+        await db.commit()
+
+        r = await admin_client.get("/api/admin/playlists/manual")
+        assert [i["external_id"] for i in r.json()["items"]] == [
+            "m-tie",
+            "m3",
+            "m2",
+            "m1",
+            "m0",
+        ]
+
+        r2 = await admin_client.get("/api/admin/playlists/manual?limit=2&offset=2")
+        data = r2.json()
+        assert data["total"] == 5
+        assert [i["external_id"] for i in data["items"]] == ["m2", "m1"]
 
     async def test_dismissed_two_lists(self, admin_client, db):
         await _cand(db, "c-dismissed", state="dismissed")

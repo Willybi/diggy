@@ -40,6 +40,8 @@ from schemas import (
     DiscoveredPlaylistListOut,
     DiscoveredPlaylistOut,
     DismissedListOut,
+    DlqClearedOut,
+    DlqResponse,
     EnrichBeatportResponse,
     FetchPlaylistArtworksResponse,
     FlagManualIn,
@@ -52,7 +54,6 @@ from schemas import (
     PlaylistCandidateListOut,
     PlaylistCandidateOut,
     PlaylistDismissedOut,
-    ResetBeatportResponse,
     ResolveIn,
     SetArtistAddResponse,
     SetArtistIn,
@@ -103,14 +104,7 @@ async def _audit(
     )
 
 
-# ---------- Artist sync ----------
-
-
-@router.post("/artists/sync", response_model=SyncQueued)
-async def sync_artists(_: User = Depends(require_admin)):
-    """Fire-and-forget artist sync. Returns task_id for polling."""
-    result = celery.send_task("workers.tasks.sync_artists")
-    return SyncQueued(status="queued", task_id=result.id)
+# ---------- Celery task poller ----------
 
 
 @router.get("/tasks/{task_id}", response_model=SyncStatus)
@@ -520,30 +514,6 @@ async def detach_set(
 # ---------- Beatport ----------
 
 
-@router.post("/enrich-beatport", response_model=SyncQueued)
-async def trigger_enrich_beatport(
-    batch_size: int = 0,
-    _: User = Depends(require_admin),
-):
-    """Fire-and-forget: enrich catalog entries via Beatport."""
-    result = celery.send_task(
-        "workers.tasks.enrich_catalog_beatport", args=[batch_size]
-    )
-    return SyncQueued(status="queued", task_id=result.id)
-
-
-@router.post("/reset-beatport", response_model=ResetBeatportResponse)
-async def reset_beatport(
-    db: AsyncSession = Depends(get_db),
-    admin: User = Depends(require_admin),
-):
-    """Reset all Beatport-sourced data."""
-    result = await artist_service.reset_beatport(db)
-    await _audit(db, admin, "reset_beatport", None, None, result)
-    await db.commit()
-    return result
-
-
 @router.post("/enrich-beatport/{catalog_id}", response_model=EnrichBeatportResponse)
 async def enrich_single_beatport(
     catalog_id: int,
@@ -562,7 +532,7 @@ async def enrich_single_beatport(
         raise HTTPException(
             503,
             "Beatport indisponible : authentification impossible, "
-            "voir l'onglet Observabilité",
+            "voir Admin › Système › Santé",
         )
 
 
@@ -595,25 +565,6 @@ async def genres_auto_classify(
     result = celery.send_task(
         "workers.tasks.enrich_catalog_beatport", kwargs={"genre_only": True}
     )
-    return SyncQueued(status="queued", task_id=result.id)
-
-
-@router.post("/genres/reclassify", response_model=SyncQueued)
-async def genres_reclassify(
-    eta: str | None = None,
-    _: User = Depends(require_admin),
-):
-    """Reclassify ALL genres (Beatport first, Deezer fallback)."""
-    kwargs = {}
-    if eta:
-        from datetime import datetime as dt
-
-        try:
-            scheduled_at = dt.fromisoformat(eta.replace("Z", "+00:00"))
-        except ValueError:
-            raise HTTPException(400, "Format eta invalide (ISO 8601 attendu)")
-        kwargs["eta"] = scheduled_at
-    result = celery.send_task("workers.tasks.reclassify_all_genres", **kwargs)
     return SyncQueued(status="queued", task_id=result.id)
 
 
@@ -721,6 +672,42 @@ async def get_backlog(
     return await monitoring_service.get_backlog_counters(db, redis)
 
 
+# ---------- Dead-letter queue ----------
+
+
+@router.get("/dlq", response_model=DlqResponse)
+async def get_dlq(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    redis=Depends(get_redis),
+    _admin: User = Depends(require_admin),
+):
+    """Paginated read of the Celery dead-letter queue (newest first).
+
+    Fail-open: Redis unreachable → ``{available: false, total: null, items: []}``.
+    Thin router — the read lives in monitoring_service.
+    """
+    return await monitoring_service.get_dlq_entries(redis, page, page_size)
+
+
+@router.delete("/dlq", response_model=DlqClearedOut)
+async def clear_dlq(
+    db: AsyncSession = Depends(get_db),
+    redis=Depends(get_redis),
+    admin: User = Depends(require_admin),
+):
+    """Empty the dead-letter queue (audited). 503 when Redis is unreachable."""
+    try:
+        cleared = await monitoring_service.clear_dlq(redis)
+    except ConnectionError:
+        raise HTTPException(
+            503, "File des tâches en échec indisponible : Redis injoignable"
+        )
+    await _audit(db, admin, "clear_dlq", "dlq", None, {"cleared": cleared})
+    await db.commit()
+    return {"cleared": cleared}
+
+
 # ---------- Audit log ----------
 
 
@@ -745,17 +732,19 @@ async def get_audit_log(
 async def list_cohort(
     tier: int | None = Query(None, ge=1, le=3),
     override: Literal["pinned", "excluded"] | None = None,
+    q: str | None = Query(None, max_length=100),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
     _admin: User = Depends(require_admin),
 ):
-    """Paginated view of the derived artist cohort (filter by tier / override).
+    """Paginated view of the derived artist cohort (filter by tier / override /
+    case-insensitive artist-name substring ``q``).
 
     Thin router — the joined listing lives in cohort_service.
     """
     return await cohort_service.list_cohort(
-        db, tier=tier, override=override, page=page, page_size=page_size
+        db, tier=tier, override=override, q=q, page=page, page_size=page_size
     )
 
 
@@ -1069,7 +1058,7 @@ async def update_channel_override(
 
 
 # ---------- Auto-discovered playlists (C15.0) ----------
-# Literal routes (/candidates, /auto, /dismissed, /discover) are declared BEFORE
+# Literal routes (/candidates, /auto, /manual, /dismissed, /discover) are declared BEFORE
 # the parameterised /{watched_id}/... ones.
 
 
@@ -1098,6 +1087,20 @@ async def list_auto_playlists(
     """Playlists the discovery follows on its own (origin='auto', still watched),
     with their scoring signals. Thin router."""
     return await playlist_discovery_service.list_auto(db, limit=limit, offset=offset)
+
+
+@router.get("/playlists/manual", response_model=DiscoveredPlaylistListOut)
+async def list_manual_playlists(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    """Playlists followed by hand (origin='manual', still watched), most recently
+    added first. Thin router."""
+    return await playlist_discovery_service.list_manual(
+        db, limit=limit, offset=offset
+    )
 
 
 @router.get("/playlists/dismissed", response_model=PlaylistDismissedOut)

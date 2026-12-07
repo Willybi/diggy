@@ -103,6 +103,18 @@ function searchResult(over = {}) {
 const mountChannels = () => mount(AdminChannels)
 
 // Locate a <button> by its exact trimmed text (optionally scoped to a selector).
+// The .at-region whose title starts with `title` (count badge excluded).
+function regionByTitle(wrapper, title) {
+  return wrapper.findAll('.at-region').find(
+    (r) =>
+      r
+        .find('.at-title')
+        .text()
+        .replace(/\s*\d[\d\s]*$/, '')
+        .trim() === title,
+  )
+}
+
 function btnByText(wrapper, text, scope) {
   const root = scope ? wrapper.find(scope) : wrapper
   return root.findAll('button').find((b) => b.text() === text)
@@ -173,7 +185,13 @@ describe('AdminChannels', () => {
     await flushPromises()
 
     apiMock.get.mockClear()
-    await btnByText(wrapper, 'Surveillées', '.at-seg').trigger('click')
+    // D13-L5 : la région « Candidats artistes » (et son segmenté de portée) précède
+    // désormais « Chaînes surveillées » → on cible le segmenté par son aria-label.
+    await btnByText(
+      wrapper,
+      'Surveillées',
+      '[aria-label="Filtrer par état de surveillance"]',
+    ).trigger('click')
     await flushPromises()
 
     expect(apiMock.get).toHaveBeenCalledWith('/api/admin/channels', {
@@ -668,23 +686,98 @@ describe('AdminChannels', () => {
     expect(wrapper.text()).not.toContain('DJ Tennis')
   })
 
-  it('collapses a block to 5 rows and expands it with the « Voir plus » toggle', async () => {
+  // D13-L5 : un seul mode de liste — la pagination. Le repli « Voir plus » à 5 lignes
+  // est supprimé (ce test remplace l'ancien « collapses a block to 5 rows »).
+  it('renders no « Voir plus » toggle: the server-paginated channels list shows the whole page', async () => {
     const many = Array.from({ length: 8 }, (_, i) =>
       channelItem({ id: i + 1, name: `Chan ${i + 1}`, external_id: `UC${i}` }),
     )
-    primeGet({ channels: many, total: 8 })
+    primeGet({ channels: many, total: 120 })
     const wrapper = mountChannels()
     await flushPromises()
 
-    const region = wrapper.findAll('.at-region')[0]
-    // Collapsed: only the first 5 rows render, a « Voir plus » toggle shows.
-    expect(region.findAll('tbody tr')).toHaveLength(5)
-    expect(wrapper.text()).toContain('Voir plus')
+    expect(wrapper.text()).not.toContain('Voir plus')
+    expect(wrapper.text()).not.toContain('Voir moins')
+    const region = regionByTitle(wrapper, 'Chaînes surveillées')
+    expect(region.findAll('tbody tr')).toHaveLength(8)
 
-    await btnByText(wrapper, 'Voir plus').trigger('click')
+    // Pager serveur visible d'emblée (120 / 50 → 3 pages) ; Suivant refetch page 2.
+    expect(region.find('.at-pager-count').text()).toBe('1 / 3')
+    apiMock.get.mockClear()
+    await btnByText(region, 'Suivant').trigger('click')
+    await flushPromises()
+    expect(apiMock.get).toHaveBeenCalledWith('/api/admin/channels', {
+      params: { page: 2, page_size: 50 },
+    })
+  })
+
+  it('paginates the org candidates client-side (10 per page, no extra API call)', async () => {
+    const many = Array.from({ length: 23 }, (_, i) => candidateItem({ name: `Orga ${i + 1}` }))
+    primeGet({ candidates: many })
+    const wrapper = mountChannels()
     await flushPromises()
 
-    expect(region.findAll('tbody tr')).toHaveLength(8)
-    expect(wrapper.text()).toContain('Voir moins')
+    const region = regionByTitle(wrapper, 'Candidats')
+    expect(region.findAll('.chn-cand-row')).toHaveLength(10)
+    expect(region.find('.at-pager-count').text()).toBe('1 / 3')
+    expect(region.text()).toContain('Orga 1')
+
+    apiMock.get.mockClear()
+    await btnByText(region, 'Suivant').trigger('click')
+    await btnByText(region, 'Suivant').trigger('click')
+    await flushPromises()
+
+    expect(region.find('.at-pager-count').text()).toBe('3 / 3')
+    expect(region.findAll('.chn-cand-row')).toHaveLength(3)
+    expect(region.text()).toContain('Orga 23')
+    expect(apiMock.get).not.toHaveBeenCalled()
+  })
+
+  it('paginates the dismissed markers client-side and stays in range after a reinstate', async () => {
+    const many = Array.from({ length: 11 }, (_, i) => ({
+      channel_id: 200 + i,
+      kind: 'org',
+      name: `Ecarté ${i + 1}`,
+      artist_id: null,
+      tier: null,
+      dismiss_kind: 'no_channel',
+      dismissed_at: null,
+    }))
+    primeGet({ dismissed: many })
+    const wrapper = mountChannels()
+    await flushPromises()
+
+    const region = regionByTitle(wrapper, 'Écartés')
+    expect(region.findAll('.chn-dismissed-row')).toHaveLength(10)
+    await btnByText(region, 'Suivant').trigger('click')
+    expect(region.findAll('.chn-dismissed-row')).toHaveLength(1)
+
+    // Réintégrer la seule ligne de la page 2 → la liste tombe à 10 → page 1 / 1.
+    apiMock.post.mockResolvedValue({ data: {} })
+    await btnByText(region, 'Réintégrer').trigger('click')
+    await flushPromises()
+    expect(region.findAll('.chn-dismissed-row')).toHaveLength(10)
+    expect(region.find('.at-pager').exists()).toBe(false)
+  })
+
+  it('orders the sections: to review (candidates) → manage (add, watched) → set aside', async () => {
+    const wrapper = mountChannels()
+    await flushPromises()
+
+    const order = wrapper
+      .findAll('.chn-wrap > .at-region .at-title, .chn-wrap > .chn-toolbar .chn-toolbar-title')
+      .map((t) =>
+        t
+          .text()
+          .replace(/\s*\d[\d\s]*$/, '')
+          .trim(),
+      )
+    expect(order).toEqual([
+      'Candidats',
+      'Candidats artistes',
+      'Ajouter une chaîne',
+      'Chaînes surveillées',
+      'Écartés',
+    ])
   })
 })

@@ -1,43 +1,4 @@
 <template>
-  <!-- Archétype A (D4) : les 4 jobs artistes groupés dans UNE région. -->
-  <section class="aj-region">
-    <div class="aj-head">
-      <h2 class="aj-title">Jobs artistes <span class="aj-count">4</span></h2>
-      <span class="aj-eyebrow">Idempotents</span>
-    </div>
-    <div v-for="job in jobs" :key="job.key" class="aj-row">
-      <div class="aj-body">
-        <h3 class="aj-job-title">{{ job.title }}</h3>
-        <p class="aj-job-desc">{{ job.desc }}</p>
-        <p v-if="job.running" class="aj-running">
-          <AdminIcon name="arc" :size="13" /> Job en cours…
-        </p>
-        <div v-else-if="job.pairs.length || job.error" class="aj-result">
-          <span
-            v-for="(p, i) in job.pairs"
-            :key="i"
-            class="aj-pair"
-            :class="`aj-pair--${p.channel}`"
-          >
-            <AdminIcon :name="channelIcon(p.channel)" :size="13" />
-            <span class="aj-num">{{ fmtInt(p.value) }}</span>
-            <span class="aj-lbl">{{ p.label }}</span>
-          </span>
-          <span v-if="job.error" class="aj-fail">
-            <AdminIcon name="alert-triangle" :size="13" />
-            <span class="aj-fail-word">Échec</span>
-            <span class="aj-fail-msg">{{ job.error }}</span>
-          </span>
-        </div>
-      </div>
-      <div class="aj-action">
-        <button class="btn btn--sm btn--accent" :disabled="job.running" @click="job.run()">
-          {{ job.running ? 'En cours…' : job.label }}
-        </button>
-      </div>
-    </div>
-  </section>
-
   <!-- Archétype D (D12) : lier un artiste à Deezer — recherche + double liste. -->
   <section class="dl-section">
     <div class="dl-head">
@@ -190,6 +151,41 @@
       />
     </div>
   </section>
+
+  <!-- Jobs manuels (D13) : panneau repliable partagé, après la liaison manuelle. -->
+  <AdminJobsPanel :count="jobs.length" :open="anyJobRunning">
+    <div v-for="job in jobs" :key="job.key" class="aj-row">
+      <div class="aj-body">
+        <h3 class="aj-job-title">{{ job.title }}</h3>
+        <p class="aj-job-desc">{{ job.desc }}</p>
+        <p v-if="job.running" class="aj-running">
+          <AdminIcon name="arc" :size="13" /> Job en cours…
+        </p>
+        <div v-else-if="job.pairs.length || job.error" class="aj-result">
+          <span
+            v-for="(p, i) in job.pairs"
+            :key="i"
+            class="aj-pair"
+            :class="`aj-pair--${p.channel}`"
+          >
+            <AdminIcon :name="channelIcon(p.channel)" :size="13" />
+            <span class="aj-num">{{ fmtInt(p.value) }}</span>
+            <span class="aj-lbl">{{ p.label }}</span>
+          </span>
+          <span v-if="job.error" class="aj-fail">
+            <AdminIcon name="alert-triangle" :size="13" />
+            <span class="aj-fail-word">Échec</span>
+            <span class="aj-fail-msg">{{ job.error }}</span>
+          </span>
+        </div>
+      </div>
+      <div class="aj-action">
+        <button class="btn btn--sm btn--accent" :disabled="job.running" @click="job.run()">
+          {{ job.running ? 'En cours…' : job.label }}
+        </button>
+      </div>
+    </div>
+  </AdminJobsPanel>
 </template>
 
 <script setup>
@@ -199,19 +195,14 @@ import { useTaskPoll } from '../../composables/useTaskPoll.js'
 import { detectSeparator, splitUnits, stripDisambiguationNumber } from '../../utils/artistSplit.js'
 import ArtistSegmentSplitter from './ArtistSegmentSplitter.vue'
 import AdminIcon from './AdminIcon.vue'
+import AdminJobsPanel from './AdminJobsPanel.vue'
 
-const syncing = ref(false)
-const syncResult = ref(null)
-const syncError = ref('')
 const fetchingArtworks = ref(false)
 const artworksResult = ref(null)
 const artworksError = ref('')
 const linkingArtists = ref(false)
 const linkArtistsResult = ref(null)
 const linkArtistsError = ref('')
-const fetchingPlArtworks = ref(false)
-const plArtworksResult = ref(null)
-const plArtworksError = ref('')
 
 // Manual link
 const linkArtistQuery = ref('')
@@ -248,26 +239,11 @@ function buildPairs(defs) {
   return defs.filter((d) => d.value != null && d.value !== 0)
 }
 
-// Descripteur des 4 jobs de la région (D4) : titre, description, état courant,
+// Descripteur des jobs manuels (D4/D13) : titre, description, état courant,
 // paires de résultat et déclencheur. La logique (refs, handlers, polls) est
-// inchangée — ce computed n'est qu'une projection d'affichage.
+// inchangée — ce computed n'est qu'une projection d'affichage ; le compteur
+// du panneau en dérive.
 const jobs = computed(() => [
-  {
-    key: 'sync',
-    title: 'Sync artistes',
-    desc: "Parse les noms d'artistes du catalog et peuple la table artistes. Idempotent.",
-    running: syncing.value,
-    label: 'Lancer la sync',
-    error: syncError.value,
-    run: runSync,
-    pairs: syncResult.value
-      ? buildPairs([
-          { value: syncResult.value.created, label: 'créés', channel: 'success' },
-          { value: syncResult.value.flagged, label: 'flags', channel: 'neutral' },
-          { value: syncResult.value.skipped, label: 'skippés', channel: 'neutral' },
-        ])
-      : [],
-  },
   {
     key: 'link',
     title: 'Liaison Deezer (artistes)',
@@ -311,23 +287,9 @@ const jobs = computed(() => [
         ])
       : [],
   },
-  {
-    key: 'pl-artworks',
-    title: 'Artworks playlists',
-    desc: 'Fetche les images Deezer pour toutes les playlists sans artwork. Synchrone (~1s/playlist).',
-    running: fetchingPlArtworks.value,
-    label: 'Fetch artworks playlists',
-    error: plArtworksError.value,
-    run: runFetchPlArtworks,
-    pairs: plArtworksResult.value
-      ? buildPairs([
-          { value: plArtworksResult.value.fetched, label: 'importés', channel: 'success' },
-          { value: plArtworksResult.value.total, label: 'sans artwork', channel: 'neutral' },
-          { value: plArtworksResult.value.failed, label: 'échoués', channel: 'error' },
-        ])
-      : [],
-  },
 ])
+
+const anyJobRunning = computed(() => jobs.value.some((j) => j.running))
 
 function selectArtistAndSearch(a) {
   selectedDbArtist.value = a
@@ -342,41 +304,6 @@ function selectArtistAndSearch(a) {
 function cancelLink() {
   selectedDbArtist.value = null
   selectedDeezerHit.value = null
-}
-
-// Sync poll: ignores network errors and keeps polling (stopOnError: false).
-const syncPoll = useTaskPoll((taskId) => `/api/admin/tasks/${taskId}`, {
-  intervalMs: 2000,
-  maxAttempts: 300,
-  stopOnError: false,
-  onData(data, { stop }) {
-    if (data.status === 'done') {
-      syncResult.value = data.result
-      syncing.value = false
-      stop()
-    } else if (data.status === 'error') {
-      syncError.value = data.error || 'Erreur Celery'
-      syncing.value = false
-      stop()
-    }
-  },
-  onMaxAttempts() {
-    syncError.value = 'Timeout — vérifiez les logs Celery'
-    syncing.value = false
-  },
-})
-
-async function runSync() {
-  syncing.value = true
-  syncResult.value = null
-  syncError.value = ''
-  try {
-    const { data } = await api.post('/api/admin/artists/sync')
-    syncPoll.start(data.task_id)
-  } catch (e) {
-    syncError.value = e.response?.data?.detail || 'Erreur lors de la sync'
-    syncing.value = false
-  }
 }
 
 const artworksPoll = useTaskPoll((taskId) => `/api/admin/tasks/${taskId}`, {
@@ -448,20 +375,6 @@ async function runLinkArtists() {
   } catch (e) {
     linkArtistsError.value = e.response?.data?.detail || 'Erreur'
     linkingArtists.value = false
-  }
-}
-
-async function runFetchPlArtworks() {
-  fetchingPlArtworks.value = true
-  plArtworksResult.value = null
-  plArtworksError.value = ''
-  try {
-    const { data } = await api.post('/api/admin/playlists/fetch-artworks')
-    plArtworksResult.value = data
-  } catch (e) {
-    plArtworksError.value = e.response?.data?.detail || 'Erreur'
-  } finally {
-    fetchingPlArtworks.value = false
   }
 }
 
@@ -607,50 +520,12 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.aj-region,
 .dl-section {
   container-type: inline-size;
 }
 
-/* ── Archétype A — région de jobs groupés (D4) : carte à bordure, sans ombre. ── */
-.aj-region {
-  margin-bottom: var(--space-8);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  overflow: hidden;
-}
-.aj-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--line);
-}
-.aj-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font: 600 var(--fs-title)/1.2 var(--font-ui);
-  color: var(--ink);
-}
-.aj-count {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px var(--space-2);
-  border-radius: var(--r-pill);
-  background: var(--surface-3);
-  color: var(--ink-2);
-  font: 600 var(--fs-nano)/1 var(--font-mono);
-  letter-spacing: 0.04em;
-}
-.aj-eyebrow {
-  font: 600 var(--fs-nano)/1 var(--font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink-3);
-}
+/* ── Rangées de jobs — archétype A (D4). Le cadre vient d'AdminJobsPanel ; le
+   contenu du slot garde le scope de CE composant, d'où les règles ici. ── */
 .aj-row {
   display: flex;
   align-items: flex-start;
@@ -975,10 +850,6 @@ onMounted(() => {
 
 /* ── Responsive — palier unique 859 px (D18). ── */
 @container (max-width: 859px) {
-  .aj-head {
-    flex-direction: column;
-    align-items: flex-start;
-  }
   .aj-row {
     flex-direction: column;
     gap: var(--space-3);

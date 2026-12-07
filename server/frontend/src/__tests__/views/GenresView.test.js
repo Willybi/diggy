@@ -6,7 +6,7 @@ import { createPinia, setActivePinia } from 'pinia'
 // Mutable holders shared with the hoisted mocks below.
 const { apiMock, authStore, opinionsStore, routeState, routerReplace } = vi.hoisted(() => ({
   apiMock: { get: vi.fn(), post: vi.fn(), patch: vi.fn() },
-  // Minimal auth store stand-in: only `user` is read (admin gate on the strip).
+  // Minimal auth store stand-in (the view reads `isAuthenticated` for GenreCard).
   authStore: { user: null },
   // Minimal opinions store stand-in: only `get(kind, name)` is read (facets).
   opinionsStore: { get: vi.fn(() => null) },
@@ -34,8 +34,6 @@ let listResponse
 function installApiMock() {
   apiMock.get.mockImplementation((url) => {
     if (url === '/api/genres') return Promise.resolve({ data: listResponse })
-    if (url === '/api/admin/genres/unclassified-count')
-      return Promise.resolve({ data: { count: 0 } })
     return Promise.resolve({ data: {} })
   })
 }
@@ -184,8 +182,6 @@ describe('GenresView', () => {
           data: { total: 26, items: offset === 0 ? page1 : page2, pillarCounts: { house: 26 } },
         })
       }
-      if (url === '/api/admin/genres/unclassified-count')
-        return Promise.resolve({ data: { count: 0 } })
       return Promise.resolve({ data: {} })
     })
     opinionsStore.get.mockImplementation((kind, name) =>
@@ -205,12 +201,17 @@ describe('GenresView', () => {
     expect(wrapper.find('.genre-grid').text()).toContain('DeepFav')
   })
 
-  it('hides the admin strip for a non-admin viewer and shows it for an admin', async () => {
-    const guest = await mountView()
-    expect(guest.find('.admin-strip').exists()).toBe(false)
-
+  // D13-L2: the admin strip (unclassified count + auto-classify) moved to the
+  // admin console (AdminGenres jobs panel) — the public page never calls /api/admin/*.
+  it('renders no admin strip and never calls an admin endpoint, even for an admin', async () => {
     authStore.user = { is_admin: true }
-    const admin = await mountView()
-    expect(admin.find('.admin-strip').exists()).toBe(true)
+    const wrapper = await mountView()
+    await flushPromises()
+
+    expect(wrapper.find('.admin-strip').exists()).toBe(false)
+    const adminCalls = [...apiMock.get.mock.calls, ...apiMock.post.mock.calls].filter(([url]) =>
+      String(url).startsWith('/api/admin/'),
+    )
+    expect(adminCalls).toEqual([])
   })
 })

@@ -171,12 +171,8 @@
     </template>
   </section>
 
-  <!-- ── Artistes des sets — Archétype A (D4) : un job groupé ── -->
-  <section class="aj-region">
-    <div class="aj-head">
-      <h2 class="aj-title">Artistes des sets <span class="aj-count">1</span></h2>
-      <span class="aj-eyebrow">Idempotent</span>
-    </div>
+  <!-- ── Jobs manuels (D13) : panneau repliable partagé, en bas — rangée archétype A (D4) ── -->
+  <AdminJobsPanel :open="linkingSets">
     <div class="aj-row">
       <div class="aj-body">
         <h3 class="aj-job-title">Lier artistes aux sets</h3>
@@ -210,7 +206,7 @@
         </button>
       </div>
     </div>
-  </section>
+  </AdminJobsPanel>
 </template>
 
 <script setup>
@@ -219,6 +215,7 @@ import api from '../../utils/api.js'
 import { fmtDate } from '../../utils/format.js'
 import { useTaskPoll } from '../../composables/useTaskPoll.js'
 import AdminIcon from './AdminIcon.vue'
+import AdminJobsPanel from './AdminJobsPanel.vue'
 
 // Pagination SERVEUR (S1) : l'endpoint set-flags supporte déjà `limit`/`offset`.
 // On charge UNE page de 10 à la fois (offset=(page-1)*10) et le badge affiche le
@@ -624,8 +621,7 @@ async function runLinkSets() {
 </script>
 
 <style scoped>
-.sf-region,
-.aj-region {
+.sf-region {
   container-type: inline-size;
 }
 
@@ -873,45 +869,7 @@ async function runLinkSets() {
   gap: var(--space-2);
 }
 
-/* ── Archétype A — région de job groupé (D4) : carte à bordure, sans ombre. ── */
-.aj-region {
-  margin-bottom: var(--space-8);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  overflow: hidden;
-}
-.aj-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--line);
-}
-.aj-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font: 600 var(--fs-title)/1.2 var(--font-ui);
-  color: var(--ink);
-}
-.aj-count {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px var(--space-2);
-  border-radius: var(--r-pill);
-  background: var(--surface-3);
-  color: var(--ink-2);
-  font: 600 var(--fs-nano)/1 var(--font-mono);
-  letter-spacing: 0.04em;
-}
-.aj-eyebrow {
-  font: 600 var(--fs-nano)/1 var(--font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink-3);
-}
+/* ── Rangée de job — archétype A (D4). Le cadre vient d'AdminJobsPanel. ── */
 .aj-row {
   display: flex;
   align-items: flex-start;
@@ -1000,8 +958,7 @@ async function runLinkSets() {
 /* ── Responsive — palier unique 859 px (D14/D18). ── */
 @container (max-width: 859px) {
   /* En-têtes de région en pile. */
-  .sf-head,
-  .aj-head {
+  .sf-head {
     flex-direction: column;
     align-items: stretch;
   }

@@ -82,13 +82,6 @@ class SetArtistAddResponse(BaseModel):
     role: str
 
 
-class ResetBeatportResponse(BaseModel):
-    status: str = "reset"
-    cleared: int
-    bpm_reverted: int
-    key_reverted: int
-
-
 class EnrichBeatportResponse(BaseModel):
     status: str
     catalog_id: int
@@ -282,6 +275,10 @@ class CrawlBacklog(BaseModel):
     dlq: int | None = None
 
 
+class PlaylistsBacklog(BaseModel):
+    candidates_pending: int
+
+
 class BacklogResponse(BaseModel):
     captured_at: str | None = None
     beatport: EnrichBacklog
@@ -292,3 +289,31 @@ class BacklogResponse(BaseModel):
     genres: GenresBacklog
     catalog: CatalogBacklog
     crawl: CrawlBacklog
+    playlists: PlaylistsBacklog
+
+
+# ---------- Dead-letter queue ----------
+
+
+class DlqEntryOut(BaseModel):
+    """One dead-letter entry, as written by the Celery task_failure handler.
+    An unparsable element carries only ``raw`` (the stored string)."""
+
+    task_id: str | None = None
+    task_name: str | None = None
+    args: list | None = None
+    kwargs: dict | None = None
+    exception: str | None = None
+    failed_at: str | None = None
+    raw: str | None = None
+
+
+class DlqResponse(BaseModel):
+    # False when Redis is unreachable (fail-open: total None, items empty).
+    available: bool
+    total: int | None = None
+    items: list[DlqEntryOut]
+
+
+class DlqClearedOut(BaseModel):
+    cleared: int

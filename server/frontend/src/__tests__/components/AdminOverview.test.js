@@ -1,15 +1,16 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 
-// The card actions POST enrichment jobs; mock the API so a click resolves to a
-// task id (fire-and-forget — AdminOverview does not poll the task).
+// D13-L3 : l'Aperçu devient une boîte de réception — 5 cartes « À revoir » (renvois
+// seuls, AUCUN job) + une section « Santé » alimentée par son propre fetch de
+// /api/admin/monitoring. Ce fichier remplace LÉGITIMEMENT l'ancien test 12 cartes /
+// jobs POST : ces cartes et runJob ont été retirés par la consigne.
 const { apiMock } = vi.hoisted(() => ({ apiMock: { post: vi.fn(), get: vi.fn() } }))
 vi.mock('../../utils/api.js', () => ({ default: apiMock }))
 
 import AdminOverview from '../../components/admin/AdminOverview.vue'
 
-// 8 chantiers en backlog (compteur > 0), 4 à jour (compteur 0). Reprend les
-// valeurs prod 06/08 du BRIEF (+ catalog.bpm_missing pour la 12ᵉ carte E2.c).
+// 3 files en attente (sets 158 · playlists 12 · mappings 4), 2 à jour (flags, DLQ).
 function backlogFixture() {
   return {
     captured_at: '2026-08-06T11:30:00Z',
@@ -18,145 +19,299 @@ function backlogFixture() {
     artists: { to_link: 5, no_artwork: 2990 },
     sets: { recrawl: 501, flags_pending: 158 },
     artist_flags: { pending: 0 },
-    genres: { unclassified: 42031, mappings_unmapped: 0 },
+    genres: { unclassified: 42031, mappings_unmapped: 4 },
     catalog: { bpm_missing: 1234 },
     crawl: { playlists_due: 56, dlq: 0 },
+    playlists: { candidates_pending: 12 },
+  }
+}
+
+// Monitoring nominal : auth Beatport saine, aucun run en échec.
+function monitoringFixture() {
+  return {
+    status: {
+      last_runs: [
+        { task_type: 'enrich_catalog', source: 'deezer', status: 'success' },
+        { task_type: 'enrich_beatport', source: 'beatport', status: 'running' },
+      ],
+      latest_snapshot: null,
+      snapshot_stale: false,
+    },
+    integrity: null,
+    beatport_health: {
+      auth: {
+        last_login_at: '2026-08-06T09:00:00Z',
+        last_refresh_at: '2026-08-06T11:00:00Z',
+        last_error: null,
+        last_error_at: null,
+        consecutive_failures: 0,
+        circuit_open_until: null,
+        token_expires_at: null,
+      },
+      calls_today: 100,
+      daily_cap: 37000,
+      last_24h: {
+        runs: 18,
+        total: 9000,
+        enriched: 4000,
+        not_found: 5000,
+        errors: 0,
+        // Plafond quotidien atteint = arrêt attendu → jamais une alerte.
+        aborted_runs: 2,
+        degraded_runs: 0,
+      },
+      match_rate_7d: 0.42,
+    },
   }
 }
 
 const norm = (s) => s.replace(/\s/g, '')
 
-function mountOverview(props = {}) {
-  return mount(AdminOverview, {
+async function mountOverview(props = {}, monitoring = monitoringFixture()) {
+  if (monitoring instanceof Error) apiMock.get.mockRejectedValue(monitoring)
+  else apiMock.get.mockResolvedValue({ data: monitoring })
+  const wrapper = mount(AdminOverview, {
     props: { backlog: backlogFixture(), loading: false, error: false, ...props },
   })
+  await flushPromises()
+  return wrapper
 }
+
+const cardByTitle = (w, title) => w.findAll('.oc-card').find((c) => c.text().includes(title))
+const alertById = (w, text) => w.findAll('.oh-alert').find((a) => a.text().includes(text))
 
 describe('AdminOverview', () => {
   beforeEach(() => {
+    apiMock.get.mockReset()
     apiMock.post.mockReset()
-    apiMock.post.mockResolvedValue({ data: { task_id: 'job-1' } })
   })
 
-  it('renders the 12 chantier cards', () => {
-    const wrapper = mountOverview()
-    expect(wrapper.findAll('.oc-card')).toHaveLength(12)
+  it('renders only the 5 « À revoir » cards, no auto-draining backlog', async () => {
+    const wrapper = await mountOverview()
+    expect(wrapper.findAll('.oc-card')).toHaveLength(5)
+    const text = wrapper.text()
+    for (const title of [
+      'Flags en attente',
+      'Set-flags en attente',
+      'Playlists candidates',
+      'Mappings non mappés',
+      "File d'échec (DLQ)",
+    ]) {
+      expect(text).toContain(title)
+    }
+    // Les backlogs qui se vident tout seuls ne sont plus ici.
+    expect(text).not.toContain('Tracks à enrichir')
+    expect(text).not.toContain('À analyser (BPM)')
+    expect(text).not.toContain('Sans pochette')
+    expect(text).not.toContain('À recrawler')
+    expect(text).not.toContain('Tracks non classées')
+    expect(text).not.toContain('Playlists dues')
+    // Aucune carte étiquetée Beatport.
+    expect(wrapper.findAll('.oc-eyebrow').map((e) => e.text())).not.toContain('Beatport')
   })
 
-  it('splits cards into backlog vs à-jour by their own counter', () => {
-    const wrapper = mountOverview()
-    // 8 backlog / 4 à jour.
-    expect(wrapper.findAll('.oc-card--backlog')).toHaveLength(8)
-    expect(wrapper.findAll('.oc-card--ok')).toHaveLength(4)
-    // Backlog cards show a big mono value; à-jour cards show « À jour », never a 0.
-    expect(wrapper.findAll('.oc-value')).toHaveLength(8)
-    expect(wrapper.findAll('.oc-uptodate')).toHaveLength(4)
-    expect(wrapper.text()).not.toContain('0 tracks')
-    // Beatport backlog value surfaced (fr-FR thin space normalised away).
-    const beatport = wrapper.findAll('.oc-card').find((c) => c.text().includes('Beatport'))
-    expect(norm(beatport.find('.oc-value').text())).toBe('2607')
-    expect(beatport.text()).toContain('Tracks à enrichir')
-  })
-
-  it('writes the synthesis count and a snapshot stamp', () => {
-    const wrapper = mountOverview()
-    expect(wrapper.find('.oc-summary-line').text()).toBe(
-      '8 chantiers sur 12 ont du travail en attente.',
-    )
+  it('splits cards by their own counter and writes the synthesis line', async () => {
+    const wrapper = await mountOverview()
+    expect(wrapper.findAll('.oc-card--backlog')).toHaveLength(3)
+    expect(wrapper.findAll('.oc-card--ok')).toHaveLength(2)
+    expect(norm(cardByTitle(wrapper, 'Playlists candidates').find('.oc-value').text())).toBe('12')
+    // 158 + 12 + 4 = 174 éléments dans 3 files.
+    expect(wrapper.find('.oc-summary-line').text()).toBe('174 éléments à revoir dans 3 files.')
     expect(wrapper.find('.oc-snapshot').text()).toMatch(/Snapshot \d{2}\/\d{2} · \d{2}:\d{2}/)
   })
 
-  it('renders the unknown regime for a null counter (DLQ Redis down), excluded from the pending count', () => {
+  it('labels the artist-flags card in flags, not merge pairs', async () => {
+    const backlog = backlogFixture()
+    backlog.artist_flags.pending = 7
+    const wrapper = await mountOverview({ backlog })
+    const card = cardByTitle(wrapper, 'Flags en attente')
+    expect(card.find('.oc-unit').text()).toBe('flags')
+    expect(card.find('.oc-context').text()).toBe("noms d'artistes à découper ou garder")
+    expect(card.text()).not.toContain('fusions à valider')
+  })
+
+  it('reads « Rien à revoir. » when every queue is empty', async () => {
+    const clean = backlogFixture()
+    clean.sets.flags_pending = 0
+    clean.genres.mappings_unmapped = 0
+    clean.playlists.candidates_pending = 0
+    const wrapper = await mountOverview({ backlog: clean })
+    expect(wrapper.findAll('.oc-card--ok')).toHaveLength(5)
+    expect(wrapper.find('.oc-summary-line').text()).toBe('Rien à revoir.')
+  })
+
+  it.each([
+    ['Flags en attente', 'artists/flags'],
+    ['Set-flags en attente', 'sets'],
+    ['Playlists candidates', 'sources/playlists'],
+    ['Mappings non mappés', 'genres'],
+    ["File d'échec (DLQ)", 'system/dlq'],
+  ])('card « %s » navigates to %s', async (title, target) => {
+    const wrapper = await mountOverview()
+    await cardByTitle(wrapper, title).find('button').trigger('click')
+    expect(wrapper.emitted('navigate').at(-1)).toEqual([target])
+  })
+
+  it('renders the unknown regime for a null DLQ (Redis down), excluded from the count', async () => {
     const b = backlogFixture()
-    b.crawl.dlq = null // Redis injoignable → compteur null, ni backlog ni « à jour ».
-    const wrapper = mountOverview({ backlog: b })
-    // Régimes : 8 backlog · 1 unknown (DLQ) · 3 ok (dlq n'est plus « à jour »).
-    expect(wrapper.findAll('.oc-card--backlog')).toHaveLength(8)
-    expect(wrapper.findAll('.oc-card--unknown')).toHaveLength(1)
-    expect(wrapper.findAll('.oc-card--ok')).toHaveLength(3)
-    // La carte DLQ rend un « — » (pas de pastille verte, pas de chiffre) + contexte Redis.
-    const dlq = wrapper.findAll('.oc-card').find((c) => c.text().includes("File d'échec"))
+    b.crawl.dlq = null
+    const wrapper = await mountOverview({ backlog: b })
+    const dlq = cardByTitle(wrapper, "File d'échec")
     expect(dlq.classes()).toContain('oc-card--unknown')
     expect(dlq.find('.oc-unknown').text()).toBe('—')
     expect(dlq.find('.oc-check').exists()).toBe(false)
-    expect(dlq.find('.oc-value').exists()).toBe(false)
     expect(dlq.text()).toContain('Redis injoignable')
-    // Unknown n'est PAS « en attente » : la synthèse compte toujours 8 backlog.
-    expect(wrapper.find('.oc-summary-line').text()).toBe(
-      '8 chantiers sur 12 ont du travail en attente.',
-    )
+    expect(wrapper.find('.oc-summary-line').text()).toBe('174 éléments à revoir dans 3 files.')
+    // Pas d'alerte DLQ sur un compteur inconnu.
+    expect(alertById(wrapper, "file d'échec")).toBeUndefined()
   })
 
-  it('reads « Les 12 chantiers sont à jour. » when nothing is pending', () => {
-    const clean = backlogFixture()
-    clean.beatport.pending = 0
-    clean.artists.to_link = 0
-    clean.artists.no_artwork = 0
-    clean.sets.recrawl = 0
-    clean.sets.flags_pending = 0
-    clean.genres.unclassified = 0
-    clean.catalog.bpm_missing = 0
-    clean.crawl.playlists_due = 0
-    const wrapper = mountOverview({ backlog: clean })
-    expect(wrapper.findAll('.oc-card--ok')).toHaveLength(12)
-    expect(wrapper.find('.oc-summary-line').text()).toBe('Les 12 chantiers sont à jour.')
-  })
-
-  it('emits navigate with the target tab from a renvoi button', async () => {
-    // D10 : les renvois « monitoring » pointent désormais vers l'onglet
-    // « observability » de la nouvelle IA (Monitoring y est absorbé).
-    const wrapper = mountOverview()
-    const monBtn = wrapper.findAll('button').find((b) => b.text() === 'Voir le monitoring')
-    await monBtn.trigger('click')
-    expect(wrapper.emitted('navigate')[0]).toEqual(['observability'])
-  })
-
-  it('renders the catalog-bpm card as a NEUTRAL nav renvoi to observability', async () => {
-    // E2.c 12ᵉ carte : renvoi neutre (jamais btn--accent, jamais de job) vers
-    // l'observabilité — le drain BPM est une tâche nocturne automatique. D10 :
-    // l'ancien renvoi « monitoring » cible maintenant l'onglet « observability ».
-    const wrapper = mountOverview()
-    const bpm = wrapper.findAll('.oc-card').find((c) => c.text().includes('À analyser (BPM)'))
-    expect(bpm).toBeTruthy()
-    const btn = bpm.find('button')
-    expect(btn.text()).toBe('Voir le monitoring')
-    expect(btn.classes()).not.toContain('btn--accent')
-    expect(bpm.find('.oc-job').exists()).toBe(false)
-    await btn.trigger('click')
-    expect(wrapper.emitted('navigate').at(-1)).toEqual(['observability'])
-  })
-
-  it('emits refresh from the Actualiser button', async () => {
-    const wrapper = mountOverview()
-    await wrapper.find('.oc-refresh').trigger('click')
-    expect(wrapper.emitted('refresh')).toHaveLength(1)
-  })
-
-  it('POSTs the job endpoint and switches the card to « En cours… » on a job click', async () => {
-    const wrapper = mountOverview()
-    const jobBtn = wrapper.findAll('button').find((b) => b.text() === "Lancer l'enrichissement")
-    await jobBtn.trigger('click')
+  it('never offers a job: no POST on any click', async () => {
+    const b = backlogFixture()
+    b.crawl.dlq = 3
+    const wrapper = await mountOverview({ backlog: b })
+    for (const btn of wrapper.findAll('button')) await btn.trigger('click')
     await flushPromises()
-    expect(apiMock.post).toHaveBeenCalledWith('/api/admin/enrich-beatport')
-    // The card now shows the job-in-progress line and the disabled « En cours… » button.
-    const beatport = wrapper.findAll('.oc-card').find((c) => c.text().includes('Beatport'))
-    expect(beatport.find('.oc-job').exists()).toBe(true)
-    expect(beatport.find('button').text()).toBe('En cours…')
-    expect(beatport.find('button').attributes('disabled')).toBeDefined()
+    expect(apiMock.post).not.toHaveBeenCalled()
+    expect(wrapper.find('.oc-job').exists()).toBe(false)
   })
 
-  it('shows 12 skeleton cards on first load (no backlog yet)', () => {
-    const wrapper = mountOverview({ backlog: null, loading: true })
-    expect(wrapper.findAll('.oc-card--skel')).toHaveLength(12)
-    expect(wrapper.find('.oc-value').exists()).toBe(false)
+  it('loads /api/admin/monitoring itself and shows « Tout est nominal » with no alert', async () => {
+    const wrapper = await mountOverview()
+    expect(apiMock.get).toHaveBeenCalledWith('/api/admin/monitoring')
+    expect(wrapper.findAll('.oh-alert')).toHaveLength(0)
+    expect(wrapper.find('.oh-nominal').text()).toContain('Tout est nominal')
   })
 
-  it('shows the error banner and no grid when error is set', () => {
-    const wrapper = mountOverview({ backlog: null, error: true })
+  it('raises a Beatport alert on an open circuit → system/health', async () => {
+    const m = monitoringFixture()
+    m.beatport_health.auth.circuit_open_until = new Date(Date.now() + 3600e3).toISOString()
+    const wrapper = await mountOverview({}, m)
+    const alert = alertById(wrapper, 'Beatport')
+    expect(alert.classes()).toContain('oh-alert--neg')
+    expect(alert.text()).toContain('Circuit ouvert')
+    await alert.find('button').trigger('click')
+    expect(wrapper.emitted('navigate').at(-1)).toEqual(['system/health'])
+  })
+
+  it('raises a Beatport alert on consecutive auth failures, unreadable auth, or degraded runs', async () => {
+    const failures = monitoringFixture()
+    failures.beatport_health.auth.consecutive_failures = 2
+    let wrapper = await mountOverview({}, failures)
+    expect(alertById(wrapper, 'Beatport').text()).toContain("2 échecs d'authentification")
+    expect(alertById(wrapper, 'Beatport').classes()).toContain('oh-alert--warn')
+
+    const unreadable = monitoringFixture()
+    unreadable.beatport_health.auth = null
+    wrapper = await mountOverview({}, unreadable)
+    expect(alertById(wrapper, 'Beatport').text()).toContain("État d'authentification illisible")
+
+    const degraded = monitoringFixture()
+    degraded.beatport_health.last_24h.degraded_runs = 3
+    wrapper = await mountOverview({}, degraded)
+    expect(alertById(wrapper, 'Beatport').text()).toContain('3 runs dégradés sur 24 h')
+  })
+
+  it('does not raise a Beatport alert when beatport_health is absent', async () => {
+    const m = monitoringFixture()
+    delete m.beatport_health
+    const wrapper = await mountOverview({}, m)
+    expect(alertById(wrapper, 'Beatport')).toBeUndefined()
+    expect(wrapper.find('.oh-nominal').exists()).toBe(true)
+  })
+
+  it('raises a failing-runs alert listing error/degraded last runs → system/logs', async () => {
+    const m = monitoringFixture()
+    m.status.last_runs.push(
+      { task_type: 'compute_trends', source: null, status: 'error' },
+      { task_type: 'crawl_radar', source: null, status: 'degraded' },
+    )
+    const wrapper = await mountOverview({}, m)
+    const alert = alertById(wrapper, 'tâches en échec')
+    expect(alert.classes()).toContain('oh-alert--neg')
+    expect(alert.text()).toContain('Tendances (erreur)')
+    expect(alert.text()).toContain('Crawl playlists (dégradé)')
+    await alert.find('button').trigger('click')
+    expect(wrapper.emitted('navigate').at(-1)).toEqual(['system/logs'])
+  })
+
+  it('raises a DLQ alert when the dead-letter queue is not empty → system/dlq', async () => {
+    const b = backlogFixture()
+    b.crawl.dlq = 7
+    const wrapper = await mountOverview({ backlog: b })
+    const alert = alertById(wrapper, "file d'échec")
+    expect(alert.text()).toContain("7 entrées en file d'échec")
+    await alert.find('button').trigger('click')
+    expect(wrapper.emitted('navigate').at(-1)).toEqual(['system/dlq'])
+    expect(wrapper.find('.oh-nominal').exists()).toBe(false)
+  })
+
+  it('raises a stale-sampler alert only when status.snapshot_stale is true → system/health', async () => {
+    const stale = monitoringFixture()
+    stale.status.snapshot_stale = true
+    stale.status.snapshot_age_seconds = 3 * 3600 + 120
+    let wrapper = await mountOverview({}, stale)
+    const alert = alertById(wrapper, 'Échantillonneur horaire arrêté')
+    expect(alert.classes()).toContain('oh-alert--warn')
+    expect(alert.text()).toContain('Dernier instantané il y a 3 h')
+    expect(alert.text()).toContain("les compteurs de l'Aperçu peuvent être périmés")
+    await alert.find('button').trigger('click')
+    expect(wrapper.emitted('navigate').at(-1)).toEqual(['system/health'])
+
+    // Aucun snapshot du tout : âge null → libellé dédié.
+    const none = monitoringFixture()
+    none.status.snapshot_stale = true
+    none.status.snapshot_age_seconds = null
+    wrapper = await mountOverview({}, none)
+    expect(alertById(wrapper, 'Échantillonneur').text()).toContain('Aucun instantané enregistré')
+
+    // false → rien.
+    wrapper = await mountOverview()
+    expect(alertById(wrapper, 'Échantillonneur')).toBeUndefined()
+    expect(wrapper.find('.oh-nominal').exists()).toBe(true)
+
+    // Champ absent → rien.
+    const absent = monitoringFixture()
+    delete absent.status.snapshot_stale
+    wrapper = await mountOverview({}, absent)
+    expect(alertById(wrapper, 'Échantillonneur')).toBeUndefined()
+    expect(wrapper.find('.oh-nominal').exists()).toBe(true)
+  })
+
+  it('keeps « À revoir » intact when the monitoring fetch fails', async () => {
+    const wrapper = await mountOverview({}, new Error('boom'))
+    expect(wrapper.find('.oh-unavailable').exists()).toBe(true)
+    expect(wrapper.find('.oh-nominal').exists()).toBe(false)
+    expect(wrapper.findAll('.oc-card')).toHaveLength(5)
+    expect(wrapper.find('.oc-summary-line').text()).toBe('174 éléments à revoir dans 3 files.')
+    // Réessayer relance le seul fetch santé.
+    apiMock.get.mockResolvedValue({ data: monitoringFixture() })
+    await wrapper.find('.oh-unavailable .oc-link').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.oh-nominal').exists()).toBe(true)
+  })
+
+  it('keeps the Santé section when the backlog fails', async () => {
+    const wrapper = await mountOverview({ backlog: null, error: true })
     expect(wrapper.find('.oc-error').exists()).toBe(true)
     expect(wrapper.find('.oc-grid').exists()).toBe(false)
-    // Réessayer re-emits refresh.
+    expect(wrapper.find('.oh-nominal').exists()).toBe(true)
     wrapper.find('.oc-error .btn').trigger('click')
     expect(wrapper.emitted('refresh')).toHaveLength(1)
+  })
+
+  it('Actualiser emits refresh and reloads the health status', async () => {
+    const wrapper = await mountOverview()
+    expect(apiMock.get).toHaveBeenCalledTimes(1)
+    await wrapper.find('.oc-refresh').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('refresh')).toHaveLength(1)
+    expect(apiMock.get).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows 5 skeleton cards on first load (no backlog yet)', async () => {
+    const wrapper = await mountOverview({ backlog: null, loading: true })
+    expect(wrapper.findAll('.oc-card--skel')).toHaveLength(5)
+    expect(wrapper.find('.oc-value').exists()).toBe(false)
   })
 })

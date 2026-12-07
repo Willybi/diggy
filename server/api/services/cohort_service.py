@@ -17,6 +17,7 @@ from typing import Literal
 from models import Artist, ArtistCohort
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from utils import like_escape
 
 
 def _effective_tier(row: ArtistCohort) -> int:
@@ -57,13 +58,16 @@ async def list_cohort(
     *,
     tier: int | None = None,
     override: Literal["pinned", "excluded"] | None = None,
+    q: str | None = None,
     page: int = 1,
     page_size: int = 50,
 ) -> dict:
     """Paginated cohort listing, joined to Artist for name/deezer_id.
 
-    Optional filters: exact ``tier`` and ``override`` ("pinned"/"excluded" →
-    that flag is true). Stable ordering: tier asc, then oldest check first
+    Optional filters: exact ``tier``, ``override`` ("pinned"/"excluded" → that
+    flag is true) and ``q`` = case-insensitive substring of the artist name
+    (LIKE metacharacters escaped; blank/absent = no filter). The total honours
+    every filter. Stable ordering: tier asc, then oldest check first
     (``last_checked_at`` asc, NULLs first — never-checked members lead), then
     artist_id — so the page window is deterministic. Returns ``{total, items}``.
     """
@@ -74,9 +78,17 @@ async def list_cohort(
         conditions.append(ArtistCohort.pinned.is_(True))
     elif override == "excluded":
         conditions.append(ArtistCohort.excluded.is_(True))
+    q = (q or "").strip()
+    if q:
+        conditions.append(Artist.name.ilike(f"%{like_escape(q)}%", escape="\\"))
 
+    # The count joins Artist too, so a name filter applies to the total (an
+    # inner join is a no-op otherwise: artist_id is an FK to artists).
     total = await db.scalar(
-        select(func.count()).select_from(ArtistCohort).where(*conditions)
+        select(func.count())
+        .select_from(ArtistCohort)
+        .join(Artist, Artist.id == ArtistCohort.artist_id)
+        .where(*conditions)
     )
 
     rows = (

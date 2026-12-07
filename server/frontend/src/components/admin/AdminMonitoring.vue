@@ -178,46 +178,8 @@
         </template>
       </section>
 
-      <!-- ── Couverture des données (L4) : lue du dernier snapshot (clé
-           coverage, L1) — masquée tant qu'aucun snapshot post-deploy ne la
-           porte. ── -->
-      <section v-if="coverage" class="admin-section">
-        <div class="section-header">
-          <h2 class="section-title">Couverture des données</h2>
-        </div>
-        <p class="mon-caption">
-          Part du catalogue couverte par chaque dimension d'enrichissement (BPM et Key ventilés par
-          source, abandonnés E1 distingués pour Deezer/Beatport), complétude globale sur les 8
-          dimensions cœur, et combinaisons incomplètes les plus fréquentes.
-        </p>
-        <CoverageBars :coverage="coverage" />
-      </section>
-
-      <!-- ── Intégrité artiste (X4) : lue de la réponse statut (racine) —
-           masquée tant que le snapshot ne porte pas la clé. ── -->
-      <section v-if="integrity" class="admin-section">
-        <div class="section-header">
-          <h2 class="section-title">Intégrité artiste</h2>
-        </div>
-        <p class="mon-caption">
-          Compteurs instantanés de non-régression (chantier X4) : liaisons artiste incohérentes ou
-          manquantes dans le catalogue.
-        </p>
-        <div class="tiles">
-          <StatTile
-            label="Divergence artiste"
-            :value="fmtInt(integrity.artist_divergence)"
-            sublabel="artiste plat ≠ 1er lien"
-            :tone="integrityTone(integrity.artist_divergence)"
-          />
-          <StatTile
-            label="Sans lien artiste"
-            :value="fmtInt(integrity.missing_m2m_link)"
-            sublabel="artiste non cliquable"
-            :tone="integrityTone(integrity.missing_m2m_link)"
-          />
-        </div>
-      </section>
+      <!-- Couverture des données + Intégrité artiste : sorties vers AdminCoverage
+           (futur Système > Couverture, D13-L3). -->
 
       <!-- ── Burn-down backlog dans le temps — 3 thèmes, groupés par ordre de
            grandeur pour rester lisibles (échelle Y unique par graphe) ── -->
@@ -344,14 +306,6 @@
             :sublabel="seriesReady ? 'run le plus long' : 'chargement…'"
             tone="warn"
           />
-          <StatTile
-            v-for="r in enrichLastRuns"
-            :key="r.task_type"
-            :label="taskLabel(r.task_type)"
-            :value="r.duration_ms != null ? fmtDuration(r.duration_ms) : '—'"
-            :sublabel="`${statusFr(r.status)} · ${fmtAge(r.started_at)}`"
-            :tone="runTone(r.status)"
-          />
         </div>
       </section>
 
@@ -387,7 +341,7 @@
                   <td data-label="Statut">
                     <span class="at-pill" :class="pillClass(r.status)">
                       <AdminIcon v-if="r.status === 'running'" name="arc" :size="10" />
-                      {{ statusFr(r.status) }}
+                      {{ runStatusFr(r.status) }}
                     </span>
                   </td>
                   <td data-label="Âge">
@@ -414,8 +368,8 @@ import api from '../../utils/api.js'
 import TimeSeriesChart from '../charts/TimeSeriesChart.vue'
 import SparkLine from '../charts/SparkLine.vue'
 import StatTile from '../charts/StatTile.vue'
-import CoverageBars from '../charts/CoverageBars.vue'
 import AdminIcon from './AdminIcon.vue'
+import { runStatusFr } from './adminLabels.js'
 
 const SOURCES = [
   {
@@ -444,12 +398,6 @@ const TASK_LABELS = {
   check_followed_artists: 'Artistes suivis',
   link_set_artists: 'Artistes sets',
   recompute_artist_cohort: 'Cohorte artistes',
-}
-const STATUS_FR = {
-  success: 'Succès',
-  error: 'Erreur',
-  degraded: 'Dégradé',
-  running: 'En cours',
 }
 
 // L4 split fetch: the instant status (fast) renders the whole zone, the
@@ -529,18 +477,6 @@ const embCoverageSeries = computed(() =>
     })
     .filter(Boolean),
 )
-
-// ── artist-integrity instant counters (X4) — root of the status response
-// since L3 (read from the snapshot payload); null until a post-deploy
-// snapshot carries the key → section hidden. ──
-const integrity = computed(() => statusData.value?.integrity || null)
-function integrityTone(n) {
-  return Number(n) > 0 ? 'neg' : 'pos'
-}
-
-// ── data-coverage matrix (L1) — read from the latest snapshot payload; null
-// on pre-deploy snapshots → section hidden. ──
-const coverage = computed(() => latest.value.coverage || null)
 
 // ── backlog tiles ──
 function enrichBucket(src) {
@@ -721,11 +657,6 @@ const maxDuration = computed(() => {
   }
   return m || null
 })
-const enrichLastRuns = computed(() =>
-  lastRuns.value.filter(
-    (r) => r.task_type === 'enrich_catalog' || r.task_type === 'enrich_beatport',
-  ),
-)
 
 // ── Beatport health (E3 L4) — beatport_health at the root of the status
 // response; every read is defensive (key absent, auth null, Redis counters null).
@@ -866,9 +797,6 @@ function fmtDayShort(ts) {
 function taskLabel(t) {
   return TASK_LABELS[t] || t
 }
-function statusFr(s) {
-  return STATUS_FR[s] || s
-}
 // Map a run status to the shared .at-pill variant (D7).
 const STATUS_PILL = {
   success: 'at-pill--ok',
@@ -878,11 +806,6 @@ const STATUS_PILL = {
 }
 function pillClass(s) {
   return STATUS_PILL[s] || 'at-pill--neutral'
-}
-// StatTile tone of a last-run tile (StatTile accepts neg/warn/accent/pos).
-const RUN_TONE = { error: 'neg', degraded: 'warn', running: 'accent' }
-function runTone(s) {
-  return RUN_TONE[s] || 'pos'
 }
 </script>
 

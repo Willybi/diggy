@@ -14,6 +14,7 @@ from models import (
     DJSet,
     GenreMapping,
     MetricSnapshot,
+    PlaylistCandidate,
     SetArtist,
     SetFlag,
     SetFlagStatus,
@@ -264,6 +265,7 @@ class TestBacklogResponse:
         assert data["genres"] == {"unclassified": 0, "mappings_unmapped": 0}
         assert data["catalog"] == {"bpm_missing": 0}
         assert data["crawl"]["playlists_due"] == 0
+        assert data["playlists"] == {"candidates_pending": 0}
 
     async def test_partial_payload_does_not_raise(self, admin_client, db):
         # A payload missing whole sections must collapse to 0, never KeyError.
@@ -276,3 +278,31 @@ class TestBacklogResponse:
         assert data["beatport"] == {"pending": 0, "total_missing": 0, "abandoned": 0}
         assert data["artists"] == {"to_link": 0, "no_artwork": 0}
         assert data["sets"]["recrawl"] == 0
+
+    async def test_playlists_candidates_pending(self, admin_client, db):
+        # Only state == "candidate" counts (dismissed/accepted are decided).
+        for i, state in enumerate(["candidate", "candidate", "dismissed", "accepted"]):
+            db.add(
+                PlaylistCandidate(
+                    source="deezer", external_id=f"pc{i}", title=f"P{i}", state=state
+                )
+            )
+        await db.commit()
+
+        r = await admin_client.get("/api/admin/backlog")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["playlists"] == {"candidates_pending": 2}
+        # The pre-existing keys are untouched.
+        assert set(data) == {
+            "captured_at",
+            "beatport",
+            "deezer",
+            "artists",
+            "sets",
+            "artist_flags",
+            "genres",
+            "catalog",
+            "crawl",
+            "playlists",
+        }

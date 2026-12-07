@@ -1,42 +1,4 @@
 <template>
-  <!-- Archétype A (D4) : reclassifier tous les genres — une région, un job. -->
-  <section class="aj-region">
-    <div class="aj-head">
-      <h2 class="aj-title">Jobs genres <span class="aj-count">1</span></h2>
-      <span class="aj-eyebrow">Reclassification</span>
-    </div>
-    <div class="aj-row">
-      <div class="aj-body">
-        <h3 class="aj-job-title">Reclassifier tous les genres</h3>
-        <p class="aj-job-desc">
-          Efface tous les genres et re-fetche : Deezer (album) d'abord, fallback Beatport.
-          <span class="aj-num">~5 200</span> tracks, peut prendre plusieurs heures.
-        </p>
-        <div v-if="reclassifyResult" class="aj-result">
-          <span v-if="reclassifyResult.ok" class="aj-pair aj-pair--success">
-            <AdminIcon name="check" :size="13" />
-            <span class="aj-lbl">{{ reclassifyLabel }}</span>
-            <span class="aj-task-id">{{ reclassifyResult.taskId.slice(0, 8) }}…</span>
-          </span>
-          <span v-else class="aj-fail">
-            <AdminIcon name="alert-triangle" :size="13" />
-            <span class="aj-fail-word">Échec</span>
-            <span class="aj-fail-msg">{{ reclassifyResult.message }}</span>
-          </span>
-        </div>
-      </div>
-      <div class="aj-action">
-        <label class="aj-field">
-          <span class="aj-field-label">Planifier à</span>
-          <input v-model="reclassifyEta" type="datetime-local" class="aj-input" />
-        </label>
-        <button class="btn btn--sm btn--accent" :disabled="reclassifying" @click="runReclassify">
-          {{ reclassifying ? 'En cours…' : reclassifyEta ? 'Planifier' : 'Lancer maintenant' }}
-        </button>
-      </div>
-    </div>
-  </section>
-
   <!-- Archétype B (D1) : mappings genres au socle .at-* + recherche de node inline (D9). -->
   <section class="gm-wrap">
     <div class="at-region">
@@ -150,17 +112,58 @@
       </div>
     </div>
   </section>
+
+  <!-- Jobs manuels (D13) : panneau repliable partagé, en fin d'onglet — rangée archétype A (D4). -->
+  <AdminJobsPanel :open="classifying">
+    <div class="aj-row">
+      <div class="aj-body">
+        <h3 class="aj-job-title">Classer les titres sans genre</h3>
+        <p class="aj-job-desc">
+          Lance un enrichissement Beatport ciblé sur les titres sans genre attribué.
+          <template v-if="unclassifiedCount != null">
+            <span class="aj-num">{{ fmtInt(unclassifiedCount) }}</span>
+            {{ unclassifiedCount > 1 ? 'titres' : 'titre' }} sans genre.
+          </template>
+        </p>
+        <p v-if="classifying" class="aj-running">
+          <AdminIcon name="arc" :size="13" /> Job en cours…
+        </p>
+        <span v-else-if="classifySkipped" class="aj-skip">
+          <AdminIcon name="arc" :size="13" /> Déjà en cours
+        </span>
+        <div v-else-if="classifyPairs.length || classifyError" class="aj-result">
+          <span
+            v-for="(p, i) in classifyPairs"
+            :key="i"
+            class="aj-pair"
+            :class="`aj-pair--${p.channel}`"
+          >
+            <AdminIcon :name="channelIcon(p.channel)" :size="13" />
+            <span class="aj-num">{{ fmtInt(p.value) }}</span>
+            <span class="aj-lbl">{{ p.label }}</span>
+          </span>
+          <span v-if="classifyError" class="aj-fail">
+            <AdminIcon name="alert-triangle" :size="13" />
+            <span class="aj-fail-word">Échec</span>
+            <span class="aj-fail-msg">{{ classifyError }}</span>
+          </span>
+        </div>
+      </div>
+      <div class="aj-action">
+        <button class="btn btn--sm btn--accent" :disabled="classifying" @click="runClassify">
+          {{ classifying ? 'En cours…' : 'Lancer le classement' }}
+        </button>
+      </div>
+    </div>
+  </AdminJobsPanel>
 </template>
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
 import api from '../../utils/api.js'
+import { useTaskPoll } from '../../composables/useTaskPoll.js'
 import AdminIcon from './AdminIcon.vue'
-
-const reclassifying = ref(false)
-const reclassifyEta = ref('')
-// { ok: true, taskId, when } on success · { ok: false, message } on error.
-const reclassifyResult = ref(null)
+import AdminJobsPanel from './AdminJobsPanel.vue'
 
 const mappings = ref([])
 const loadingMappings = ref(false)
@@ -179,13 +182,88 @@ const activeMapping = computed(
   () => mappings.value.find((m) => m.id === activeSearchId.value) || null,
 )
 
-// Ligne de résultat du job de reclassify (D3, canal succès) : le job renvoie un
-// task_id sans polling → confirmation simple, jamais de suivi de tâche.
-const reclassifyLabel = computed(() => {
-  if (!reclassifyResult.value?.ok) return ''
-  const when = reclassifyResult.value.when
-  return when ? `Tâche planifiée · ${when}` : 'Tâche planifiée'
+// ── Ligne de résultat de job (D3) : paires icône/nombre/label, 3 canaux ──
+const CHANNEL_ICON = { success: 'check', neutral: 'skip', error: 'alert-triangle' }
+function channelIcon(ch) {
+  return CHANNEL_ICON[ch]
+}
+function fmtInt(n) {
+  return Number(n).toLocaleString('fr-FR')
+}
+
+// ── Job « Classer les titres sans genre » (auto-classify, suivi par poll) ──
+const unclassifiedCount = ref(null)
+const classifying = ref(false)
+const classifyResult = ref(null)
+const classifySkipped = ref(false)
+const classifyError = ref('')
+
+const classifyPairs = computed(() => {
+  const r = classifyResult.value
+  if (!r) return []
+  return [
+    { value: r.enriched, label: 'enrichis', channel: 'success' },
+    { value: r.not_found, label: 'introuvables', channel: 'neutral' },
+    { value: r.errors, label: 'erreurs', channel: 'error' },
+    { value: r.total, label: 'traités', channel: 'neutral' },
+  ].filter((d) => d.value != null && d.value !== 0)
 })
+
+async function fetchUnclassifiedCount() {
+  try {
+    const { data } = await api.get('/api/admin/genres/unclassified-count')
+    unclassifiedCount.value = data.count
+  } catch {
+    // silent — the count is informative, the job stays launchable
+  }
+}
+
+const classifyPoll = useTaskPoll((taskId) => `/api/admin/tasks/${taskId}`, {
+  intervalMs: 5000,
+  maxAttempts: 300,
+  onData(st, { stop }) {
+    if (st.status === 'done') {
+      const result = st.result || {}
+      // The drain reports a numeric `skipped` counter on a normal run; only a
+      // STRING `skipped` (already_running / no_credentials) means "did not run".
+      if (typeof result.skipped === 'string' || result.total == null) {
+        classifySkipped.value = true
+      } else {
+        classifyResult.value = result
+      }
+      classifying.value = false
+      stop()
+      fetchUnclassifiedCount()
+    } else if (st.status === 'error') {
+      classifyError.value = st.error || 'Erreur'
+      classifying.value = false
+      stop()
+      fetchUnclassifiedCount()
+    }
+  },
+  onError(err) {
+    classifyError.value = 'Erreur polling: ' + (err.message || 'inconnue')
+    classifying.value = false
+  },
+  onMaxAttempts() {
+    classifyError.value = 'Timeout'
+    classifying.value = false
+  },
+})
+
+async function runClassify() {
+  classifying.value = true
+  classifyResult.value = null
+  classifySkipped.value = false
+  classifyError.value = ''
+  try {
+    const { data } = await api.post('/api/admin/genres/auto-classify')
+    classifyPoll.start(data.task_id)
+  } catch (e) {
+    classifyError.value = e.response?.data?.detail || 'Erreur'
+    classifying.value = false
+  }
+}
 
 function showAllMappings() {
   mappingShowUnmapped.value = false
@@ -211,20 +289,6 @@ function selectMappingOption(m, n) {
   mappingSelected[m.id] = n.id
   mappingSearch[m.id] = n.label
   mappingResults[m.id] = []
-}
-
-async function runReclassify() {
-  reclassifying.value = true
-  reclassifyResult.value = null
-  try {
-    const params = reclassifyEta.value ? `?eta=${new Date(reclassifyEta.value).toISOString()}` : ''
-    const { data } = await api.post(`/api/admin/genres/reclassify${params}`)
-    reclassifyResult.value = { ok: true, taskId: data.task_id, when: reclassifyEta.value }
-  } catch (e) {
-    reclassifyResult.value = { ok: false, message: e.response?.data?.detail || 'Erreur' }
-  } finally {
-    reclassifying.value = false
-  }
 }
 
 async function fetchMappings() {
@@ -312,6 +376,7 @@ async function saveMapping(m) {
 }
 
 onMounted(async () => {
+  fetchUnclassifiedCount()
   const total = await fetchMappings()
   if (typeof total === 'number') {
     await fetchMappingStats(mappingShowUnmapped.value ? { unmapped: total } : { total })
@@ -322,50 +387,12 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.aj-region,
 .gm-wrap {
   container-type: inline-size;
 }
 
-/* ── Archétype A — région de job (D4) : carte à bordure, sans ombre. ── */
-.aj-region {
-  margin-bottom: var(--space-8);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  overflow: hidden;
-}
-.aj-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--line);
-}
-.aj-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font: 600 var(--fs-title)/1.2 var(--font-ui);
-  color: var(--ink);
-}
-.aj-count {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px var(--space-2);
-  border-radius: var(--r-pill);
-  background: var(--surface-3);
-  color: var(--ink-2);
-  font: 600 var(--fs-nano)/1 var(--font-mono);
-  letter-spacing: 0.04em;
-}
-.aj-eyebrow {
-  font: 600 var(--fs-nano)/1 var(--font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink-3);
-}
+/* ── Rangée de job — archétype A (D4). Le cadre vient d'AdminJobsPanel ; le
+   contenu du slot garde le scope de CE composant, d'où les règles ici. ── */
 .aj-row {
   display: flex;
   align-items: flex-start;
@@ -389,52 +416,46 @@ onMounted(async () => {
   text-wrap: pretty;
   max-width: 76ch;
 }
-/* Nombres de la description en mono (grille d'audit). */
-.aj-num {
-  font-family: var(--font-mono);
+.aj-job-desc .aj-num {
+  font-weight: 400;
+  font-size: inherit;
   color: var(--ink);
 }
-
-/* Champ + bouton, colonne d'action à droite. */
 .aj-action {
   flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 190px;
-}
-.aj-field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-.aj-field-label {
-  font: 600 var(--fs-nano)/1 var(--font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink-3);
-}
-.aj-input {
-  height: 38px;
-  padding: 0 var(--space-2);
-  background: var(--surface-2);
-  border: 1px solid var(--line-2);
-  border-radius: var(--r-sm);
-  color: var(--ink);
-  font: 400 var(--fs-input)/1 var(--font-mono);
-}
-.aj-input:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
 }
 
-/* Ligne de résultat (D3) : paire icône + label, canal succès / erreur. */
+/* Job en cours (A7) : arc en rotation, mono --accent-ink — seul mouvement. */
+.aj-running {
+  display: flex;
+  align-items: center;
+  gap: var(--space-15);
+  margin-top: var(--space-2);
+  font: 400 var(--fs-xs)/1 var(--font-mono);
+  color: var(--accent-ink);
+}
+
+/* Cas already_running : pill neutre --surface-2 / --ink-3 + arc. */
+.aj-skip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-15);
+  margin-top: var(--space-2);
+  align-self: flex-start;
+  padding: var(--space-1) var(--space-25);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--ink-3);
+  font: 400 var(--fs-xs)/1 var(--font-mono);
+}
+
+/* Ligne de résultat (D3) : paires icône + nombre mono + label. */
 .aj-result {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
-  margin-top: var(--space-15);
+  margin-top: var(--space-2);
 }
 .aj-pair {
   display: inline-flex;
@@ -444,12 +465,17 @@ onMounted(async () => {
 .aj-pair--success {
   color: var(--pos-ink);
 }
+.aj-pair--neutral {
+  color: var(--ink-2);
+}
+.aj-pair--error {
+  color: var(--neg-ink);
+}
+.aj-num {
+  font: 600 var(--fs-xs)/1 var(--font-mono);
+}
 .aj-lbl {
   font: 400 var(--fs-xs)/1 var(--font-ui);
-  color: var(--ink-3);
-}
-.aj-task-id {
-  font: 500 var(--fs-xs)/1 var(--font-mono);
   color: var(--ink-3);
 }
 .aj-fail {
@@ -594,25 +620,17 @@ onMounted(async () => {
 
 /* ── Responsive — palier unique 859 px (D14/D18). ── */
 @container (max-width: 859px) {
-  .aj-head {
-    flex-direction: column;
-    align-items: flex-start;
-  }
   .aj-row {
     flex-direction: column;
     gap: var(--space-3);
   }
   .aj-action {
     width: 100%;
-    min-width: 0;
   }
   .aj-action .btn {
     width: 100%;
     min-height: var(--touch-min);
     justify-content: center;
-  }
-  .aj-input {
-    height: var(--touch-min);
   }
   .aj-fail-msg {
     max-width: none;

@@ -1,0 +1,28 @@
+// Libellés FR partagés de la console admin (D13-L4). AFFICHAGE uniquement : les
+// valeurs envoyées à l'API restent les clés brutes (success, pending…).
+
+// Statut d'un run (crawl_logs) — pill + filtres d'AdminCrawl, tableau d'AdminMonitoring.
+const RUN_STATUS_FR = {
+  success: 'Réussi',
+  error: 'Erreur',
+  degraded: 'Dégradé',
+  running: 'En cours',
+}
+
+export function runStatusFr(status) {
+  return RUN_STATUS_FR[status] || status
+}
+
+// Statut d'un flag artiste : pluriel pour les filtres (« les validés »), singulier
+// pour la pastille d'une ligne et l'état vide (« aucun flag validé »).
+const FLAG_STATUS_FR = {
+  pending: { plural: 'En attente', singular: 'En attente' },
+  validated: { plural: 'Validés', singular: 'Validé' },
+  skipped: { plural: 'Ignorés', singular: 'Ignoré' },
+}
+
+export function flagStatusFr(status, { plural = false } = {}) {
+  const l = FLAG_STATUS_FR[status]
+  if (!l) return status
+  return plural ? l.plural : l.singular
+}

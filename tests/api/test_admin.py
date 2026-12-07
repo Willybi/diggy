@@ -1,26 +1,41 @@
 """Tests for /api/admin endpoints."""
-from sqlalchemy import select
-
+import pytest
 from models import Artist, ArtistAlias, ArtistFlag, DJSet, SetArtist, WatchedEntity
+from sqlalchemy import select
 
 
 class TestAdminRequired:
-    async def test_sync_requires_admin(self, client):
-        r = await client.post("/api/admin/artists/sync")
+    async def test_link_deezer_requires_admin(self, client):
+        r = await client.post("/api/admin/artists/link-deezer")
         assert r.status_code == 401
 
-    async def test_sync_rejected_for_non_admin(self, auth_client):
-        r = await auth_client.post("/api/admin/artists/sync")
+    async def test_link_deezer_rejected_for_non_admin(self, auth_client):
+        r = await auth_client.post("/api/admin/artists/link-deezer")
         assert r.status_code == 403
 
 
-class TestSyncArtists:
-    async def test_fires_task(self, admin_client):
-        r = await admin_client.post("/api/admin/artists/sync")
-        assert r.status_code == 200
-        data = r.json()
-        assert data["status"] == "queued"
-        assert "task_id" in data
+class TestRemovedEndpoints:
+    """D13 L1: lot triggers with no admin UI left were removed (the Celery tasks
+    themselves stay). POST /admin/enrich-beatport/{catalog_id} is KEPT."""
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/admin/artists/sync",
+            "/api/admin/enrich-beatport",
+            "/api/admin/reset-beatport",
+            "/api/admin/genres/reclassify",
+        ],
+    )
+    async def test_gone(self, admin_client, path):
+        r = await admin_client.post(path)
+        assert r.status_code in (404, 405)
+
+    async def test_single_track_beatport_enrich_kept(self, admin_client):
+        # Unknown id → the route exists and answers its own 404 (LookupError).
+        r = await admin_client.post("/api/admin/enrich-beatport/999999")
+        assert r.status_code == 404
+        assert r.json()["detail"] == "Track not found"
 
 
 class TestFetchArtworks:
@@ -448,7 +463,7 @@ class TestEnrichSingleBeatportAuthDown:
         assert r.status_code == 503
         assert r.json()["detail"] == (
             "Beatport indisponible : authentification impossible, "
-            "voir l'onglet Observabilité"
+            "voir Admin › Système › Santé"
         )
 
     async def test_lookup_error_still_404(self, admin_client, monkeypatch):

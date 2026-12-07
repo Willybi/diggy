@@ -34,6 +34,11 @@ SNAPSHOT_STALE_AFTER = timedelta(hours=2)
 _SERIES_CACHE_PREFIX = "monitoring:series"
 _SERIES_CACHE_TTL = 600
 
+# Celery dead-letter queue: a Redis LIST fed by the task_failure handler of
+# workers/celery_app.py (LPUSH a JSON entry, LTRIM to the last 1000) — so the
+# list order is newest first.
+DLQ_KEY = "dead_letter"
+
 # Latest-run status is reported for these tasks in a fixed order; any other
 # task_type present in crawl_logs is appended after them (alphabetically).
 _KEY_TASK_TYPES = [
@@ -450,6 +455,7 @@ async def get_backlog_counters(db: AsyncSession, redis) -> dict:
         CatalogArtist,
         CatalogEntry,
         GenreMapping,
+        PlaylistCandidate,
         SetArtist,
         SetFlag,
         SetFlagStatus,
@@ -549,9 +555,18 @@ async def get_backlog_counters(db: AsyncSession, redis) -> dict:
         )
     ).scalar_one()
 
+    # Discovered editorial playlists awaiting an admin decision (C15.0).
+    playlist_candidates_pending = (
+        await db.execute(
+            select(func.count(PlaylistCandidate.id)).where(
+                PlaylistCandidate.state == "candidate"  # String column → string
+            )
+        )
+    ).scalar_one()
+
     # DLQ is a Redis LIST → LLEN. Fail-open like every other Redis read.
     try:
-        dlq = await redis.llen("dead_letter")
+        dlq = await redis.llen(DLQ_KEY)
     except Exception:
         dlq = None
 
@@ -574,7 +589,68 @@ async def get_backlog_counters(db: AsyncSession, redis) -> dict:
         },
         "catalog": {"bpm_missing": bpm_missing},
         "crawl": {"playlists_due": playlists_due, "dlq": dlq},
+        "playlists": {"candidates_pending": playlist_candidates_pending},
     }
+
+
+def _parse_dlq_entry(raw) -> dict:
+    """One DLQ list element → an entry dict. An element that is not a JSON object
+    (corrupt, legacy, foreign writer) is returned as ``{"raw": <string>}`` so a
+    single bad entry never fails the whole page."""
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        return {"raw": raw if isinstance(raw, str) else str(raw)}
+    return {
+        "task_id": data.get("task_id"),
+        "task_name": data.get("task_name"),
+        "args": data.get("args"),
+        "kwargs": data.get("kwargs"),
+        "exception": data.get("exception"),
+        "failed_at": data.get("failed_at"),
+    }
+
+
+async def get_dlq_entries(redis, page: int, page_size: int) -> dict:
+    """Paginated read of the dead-letter queue, newest first (list order).
+
+    ``total`` = LLEN, ``items`` = LRANGE of the page window. Fail-open: any Redis
+    error (unreachable, timeout) returns ``{available: False, total: None,
+    items: []}`` instead of raising — the admin page degrades, never 500s.
+    """
+    start = (page - 1) * page_size
+    try:
+        total = await redis.llen(DLQ_KEY)
+        raw_items = await redis.lrange(DLQ_KEY, start, start + page_size - 1)
+    except Exception as exc:  # fail-open
+        logger.warning("DLQ read skipped (Redis unavailable): %s", exc)
+        return {"available": False, "total": None, "items": []}
+    return {
+        "available": True,
+        "total": total,
+        "items": [_parse_dlq_entry(r) for r in raw_items],
+    }
+
+
+async def clear_dlq(redis) -> int:
+    """Empty the dead-letter queue and return the number of entries removed.
+
+    LLEN + DEL run in one MULTI/EXEC transaction so an entry pushed concurrently
+    is either counted and deleted, or left for the next read — never deleted
+    uncounted. Raises the builtin ``ConnectionError`` when Redis is unreachable
+    (the router turns it into a 503); the router audits and commits.
+    """
+    try:
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.llen(DLQ_KEY)
+            pipe.delete(DLQ_KEY)
+            cleared, _ = await pipe.execute()
+    except Exception as exc:
+        logger.warning("DLQ clear failed (Redis unavailable): %s", exc)
+        raise ConnectionError("Redis unavailable") from exc
+    return int(cleared or 0)
 
 
 async def get_audit_log(db: AsyncSession, page: int, per_page: int) -> dict:

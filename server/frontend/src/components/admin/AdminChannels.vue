@@ -1,5 +1,410 @@
 <template>
   <section class="chn-wrap">
+    <!-- Candidats : chaînes connues de la base (trackid_index) pas encore curées,
+         triées par valeur de découverte (l'API les renvoie déjà ordonnées). Le nom
+         est connu mais pas l'URL YouTube. On propose une chaîne YouTube PRÉ-SÉLECTIONNÉE
+         (vignette) pour que l'admin la reconnaisse d'un coup d'œil : soit gratuitement
+         via le cache (c.preselect renvoyé par /candidates), soit sur clic explicite
+         « Pré-sélectionner » (1 appel /resolve = quota — JAMAIS à l'affichage). Une
+         porte de sortie « URL directe » reste dispo si la recherche ne trouve rien. -->
+    <div class="at-region chn-region">
+      <div class="at-head">
+        <h2 class="at-title">
+          Candidats
+          <span v-if="candidates.length" class="at-count">{{ fmtInt(candidates.length) }}</span>
+        </h2>
+      </div>
+
+      <div v-if="loadingCand" class="at-empty">Chargement…</div>
+      <div v-else-if="errorCand" class="at-empty">Erreur de chargement des candidats.</div>
+      <div v-else-if="candidates.length === 0" class="at-empty">Aucun candidat.</div>
+
+      <div v-else class="at-scroll">
+        <table class="at-table">
+          <thead>
+            <tr>
+              <th>Chaîne</th>
+              <th>Sets TrackID</th>
+              <th>Couverts</th>
+              <th>Ajouter</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="c in candPager.items.value" :key="c.name" class="chn-cand-row">
+              <td data-label="Chaîne" data-lead>
+                <span class="at-id">{{ c.name }}</span>
+              </td>
+              <td data-label="Sets TrackID">
+                <span class="at-tech">{{ fmtInt(c.trackid_count) }}</span>
+              </td>
+              <td data-label="Couverts">
+                <span class="at-tech">{{ fmtInt(c.set_count) }}</span>
+              </td>
+              <td data-label="Ajouter" data-stack>
+                <div class="chn-cand-pre">
+                  <!-- Pré-sélection : venue du cache (c.preselect, GRATUITE) OU d'une
+                       résolution locale. Suggéré = 1er résultat ; « choisir une autre »
+                       déplie le reste, DÉJÀ en mémoire → aucun nouvel appel. -->
+                  <template v-if="preselectFor(c)">
+                    <span class="chn-cand-pre-label">Chaîne suggérée</span>
+                    <ul class="chn-results">
+                      <li
+                        v-for="(r, i) in visiblePreselect(c)"
+                        :key="r.channel_id"
+                        class="chn-result"
+                        :class="{ 'chn-result--suggested': i === 0 }"
+                      >
+                        <img
+                          v-if="r.thumbnail_url"
+                          class="chn-result-thumb"
+                          :src="r.thumbnail_url"
+                          :alt="`Vignette de ${r.title}`"
+                          width="40"
+                          height="40"
+                          loading="lazy"
+                        />
+                        <span
+                          v-else
+                          class="chn-result-thumb chn-result-thumb--empty"
+                          aria-hidden="true"
+                        ></span>
+                        <div class="chn-result-body">
+                          <span class="chn-result-title">{{ r.title }}</span>
+                          <span v-if="r.description" class="chn-result-desc">{{
+                            r.description
+                          }}</span>
+                        </div>
+                        <a
+                          class="chn-result-open"
+                          :href="ytChannelUrl(r.channel_id)"
+                          target="_blank"
+                          rel="noopener"
+                          :aria-label="`Ouvrir ${r.title} sur YouTube`"
+                        >
+                          <AdminIcon name="external" :size="14" />
+                        </a>
+                        <button
+                          class="btn btn--sm btn--accent"
+                          :disabled="isAddingCandResult(c, r)"
+                          @click="addCandidateResult(c, r)"
+                        >
+                          {{ isAddingCandResult(c, r) ? 'Ajout…' : 'Ajouter' }}
+                        </button>
+                        <p v-if="candResultError(c, r)" class="chn-add-error chn-result-err">
+                          <AdminIcon name="alert-triangle" :size="13" /> {{ candResultError(c, r) }}
+                        </p>
+                      </li>
+                    </ul>
+                    <button
+                      v-if="othersFor(c).length"
+                      class="btn btn--sm chn-cand-more"
+                      @click="toggleExpand(c)"
+                    >
+                      <AdminIcon
+                        name="chevron"
+                        :size="13"
+                        class="chn-cand-more-chev"
+                        :class="{ open: candExpanded[c.name] }"
+                      />
+                      {{
+                        candExpanded[c.name]
+                          ? 'Masquer les autres'
+                          : `Choisir une autre chaîne (${othersFor(c).length})`
+                      }}
+                    </button>
+                  </template>
+
+                  <!-- Résolution tentée mais sans résultat exploitable. -->
+                  <p v-else-if="preselectAttempted(c)" class="chn-search-msg">
+                    Aucune chaîne trouvée.
+                  </p>
+
+                  <!-- Pas encore résolu : bouton explicite (1 recherche = quota). -->
+                  <template v-else>
+                    <button
+                      class="btn btn--sm btn--accent chn-cand-preselect"
+                      :disabled="candResolving[c.name]"
+                      @click="resolveCandidate(c)"
+                    >
+                      <AdminIcon name="search" :size="13" />
+                      {{ candResolving[c.name] ? 'Pré-sélection…' : 'Pré-sélectionner' }}
+                    </button>
+                    <p v-if="candResolveError[c.name]" class="chn-add-error">
+                      <AdminIcon name="alert-triangle" :size="13" /> {{ candResolveError[c.name] }}
+                    </p>
+                  </template>
+
+                  <!-- Porte de sortie : ajout par URL directe (si rien de trouvé). -->
+                  <details class="chn-cand-direct at-details">
+                    <summary class="chn-cand-direct-sum">
+                      <AdminIcon name="chevron" :size="13" class="at-details-chev" />
+                      URL directe
+                    </summary>
+                    <div class="chn-cand-add">
+                      <input
+                        v-model="candidateUrls[c.name]"
+                        class="chn-input chn-input--grow"
+                        type="text"
+                        placeholder="URL YouTube"
+                        aria-label="URL YouTube de la chaîne candidate"
+                        @keyup.enter="addCandidate(c)"
+                      />
+                      <button
+                        class="btn btn--sm"
+                        :disabled="candAdding[c.name] || !candidateUrlFilled(c)"
+                        @click="addCandidate(c)"
+                      >
+                        {{ candAdding[c.name] ? 'Ajout…' : 'Ajouter' }}
+                      </button>
+                    </div>
+                    <p v-if="candErrors[c.name]" class="chn-add-error">
+                      <AdminIcon name="alert-triangle" :size="13" /> {{ candErrors[c.name] }}
+                    </p>
+                  </details>
+
+                  <!-- Dernier recours : aucune chaîne n'existe pour ce candidat
+                       orga. On le retire du seed (marqueur « sans chaîne », keyé
+                       sur le nom brut). -->
+                  <button
+                    class="btn btn--sm chn-cand-dismiss"
+                    :disabled="candDismissing[c.name]"
+                    @click="dismissOrgCandidate(c)"
+                  >
+                    {{ candDismissing[c.name] ? 'Retrait…' : 'Pas de chaîne' }}
+                  </button>
+                  <p v-if="candDismissError[c.name]" class="chn-add-error">
+                    <AdminIcon name="alert-triangle" :size="13" /> {{ candDismissError[c.name] }}
+                  </p>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div v-if="candPager.totalPages.value > 1" class="at-pager">
+        <button class="btn btn--sm" :disabled="candPager.page.value <= 1" @click="candPager.prev">
+          Précédent
+        </button>
+        <span class="at-pager-count"
+          >{{ candPager.page.value }} / {{ candPager.totalPages.value }}</span
+        >
+        <button
+          class="btn btn--sm"
+          :disabled="candPager.page.value >= candPager.totalPages.value"
+          @click="candPager.next"
+        >
+          Suivant
+        </button>
+      </div>
+    </div>
+
+    <!-- Candidats artistes : la cohorte d'artistes « veillables » (artist_cohort)
+         pas encore rattachée à une chaîne, classée par tier puis pertinence (l'API
+         renvoie déjà l'ordre). Le nom de l'artiste est connu, pas sa chaîne YouTube.
+         On propose une résolution ON-DEMAND (cascade Wikidata→MusicBrainz→recherche) :
+         GRATUITE via le cache (c.preselect renvoyé par /artist-candidates), sinon sur
+         clic explicite « Résoudre » (la recherche coûte du quota — JAMAIS à
+         l'affichage). Une chaîne « À vérifier » (NEEDS_VERIFY = résultat de recherche
+         non officiel) doit être contrôlée via ↗ avant confirmation. -->
+    <div class="at-region chn-region">
+      <div class="at-head">
+        <h2 class="at-title">
+          Candidats artistes
+          <span v-if="totalArtCand" class="at-count">{{ fmtInt(totalArtCand) }}</span>
+        </h2>
+        <!-- Portée de la cohorte proposée : par défaut seulement le T1 (perso +
+             actif) ; « Toute la cohorte » élargit à tous les tiers (tier_max=3). -->
+        <div class="at-seg" role="group" aria-label="Portée de la cohorte proposée">
+          <button class="at-seg-b" :class="{ active: !artFullCohort }" @click="setArtScope(false)">
+            Perso (T1)
+          </button>
+          <button class="at-seg-b" :class="{ active: artFullCohort }" @click="setArtScope(true)">
+            Toute la cohorte
+          </button>
+        </div>
+      </div>
+
+      <div v-if="loadingArt" class="at-empty">Chargement…</div>
+      <div v-else-if="errorArt" class="at-empty">Erreur de chargement des candidats artistes.</div>
+      <div v-else-if="artistCandidates.length === 0" class="at-empty">Aucun candidat artiste.</div>
+
+      <div v-else class="at-scroll">
+        <table class="at-table">
+          <thead>
+            <tr>
+              <th>Artiste</th>
+              <th>Tier</th>
+              <th>Sets</th>
+              <th>En bib</th>
+              <th>Chaîne</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="c in artistCandidates" :key="c.artist_id">
+              <td data-label="Artiste" data-lead>
+                <span class="at-id">{{ c.name }}</span>
+                <span class="chn-row-id">#{{ c.artist_id }}</span>
+              </td>
+              <td data-label="Tier">
+                <span class="at-pill at-pill--neutral">T{{ c.tier }}</span>
+              </td>
+              <td data-label="Sets">
+                <span class="at-tech">{{ fmtInt(c.nb_sets) }}</span>
+              </td>
+              <td data-label="En bib">
+                <span class="at-tech">{{ fmtInt(c.nb_lib) }}</span>
+              </td>
+              <td data-label="Chaîne" data-stack>
+                <div class="chn-cand-pre">
+                  <!-- Chaîne résolue exploitable (cache GRATUIT ou clic « Résoudre »)
+                       → carte + confirmation. -->
+                  <template v-if="artChannelFound(c)">
+                    <span class="chn-cand-pre-label">Chaîne suggérée</span>
+                    <ul class="chn-results">
+                      <li class="chn-result chn-result--suggested">
+                        <span
+                          class="chn-result-thumb chn-result-thumb--empty"
+                          aria-hidden="true"
+                        ></span>
+                        <div class="chn-result-body">
+                          <span class="chn-result-title">{{
+                            artResolution(c).channel_title || artResolution(c).channel_id
+                          }}</span>
+                          <span
+                            class="chn-art-meta"
+                            :class="{ 'chn-art-meta--verify': artNeedsVerify(c) }"
+                          >
+                            <AdminIcon
+                              :name="artNeedsVerify(c) ? 'alert-triangle' : 'check'"
+                              :size="12"
+                            />
+                            {{ artConfidenceLabel(c) }}
+                          </span>
+                        </div>
+                        <a
+                          class="chn-result-open"
+                          :href="artChannelHref(c)"
+                          target="_blank"
+                          rel="noopener"
+                          :aria-label="`Ouvrir ${artChannelName(c)} sur YouTube`"
+                        >
+                          <AdminIcon name="external" :size="14" />
+                        </a>
+                        <button
+                          class="btn btn--sm btn--accent"
+                          :disabled="artConfirming[c.artist_id]"
+                          @click="confirmArtistCandidate(c)"
+                        >
+                          {{ artConfirming[c.artist_id] ? 'Confirmation…' : 'Confirmer' }}
+                        </button>
+                        <p v-if="artConfirmError[c.artist_id]" class="chn-add-error chn-result-err">
+                          <AdminIcon name="alert-triangle" :size="13" />
+                          {{ artConfirmError[c.artist_id] }}
+                        </p>
+                      </li>
+                    </ul>
+                    <!-- NEEDS_VERIFY = résultat de recherche non officiel → à contrôler
+                         via ↗ avant de confirmer. -->
+                    <p v-if="artNeedsVerify(c)" class="chn-art-verify">
+                      <AdminIcon name="alert-triangle" :size="13" />
+                      Résultat de recherche non officiel — vérifie la chaîne via ↗ avant de
+                      confirmer.
+                    </p>
+                  </template>
+
+                  <!-- Résolution tentée mais sans chaîne exploitable → rien à confirmer. -->
+                  <p v-else-if="artResolveAttempted(c)" class="chn-search-msg">
+                    Aucune chaîne trouvée.
+                  </p>
+
+                  <!-- Pas encore résolu : bouton explicite (la recherche coûte du quota). -->
+                  <template v-else>
+                    <button
+                      class="btn btn--sm btn--accent chn-cand-preselect"
+                      :disabled="artResolving[c.artist_id]"
+                      @click="resolveArtistCandidate(c)"
+                    >
+                      <AdminIcon name="search" :size="13" />
+                      {{ artResolving[c.artist_id] ? 'Résolution…' : 'Résoudre' }}
+                    </button>
+                    <p v-if="artResolveError[c.artist_id]" class="chn-add-error">
+                      <AdminIcon name="alert-triangle" :size="13" />
+                      {{ artResolveError[c.artist_id] }}
+                    </p>
+                  </template>
+
+                  <!-- Porte de sortie (toujours dispo) : la résolution auto est
+                       fausse ou introuvable → l'admin colle l'URL de la BONNE chaîne.
+                       Rattachée à l'artiste (channel_type='artist' + artist_id) ; le
+                       nom d'affichage = le vrai titre YouTube résolu côté serveur. -->
+                  <details class="chn-cand-direct at-details">
+                    <summary class="chn-cand-direct-sum">
+                      <AdminIcon name="chevron" :size="13" class="at-details-chev" />
+                      Autre chaîne (URL directe)
+                    </summary>
+                    <div class="chn-cand-add">
+                      <input
+                        v-model="artCandUrls[c.artist_id]"
+                        class="chn-input chn-input--grow"
+                        type="text"
+                        placeholder="URL YouTube de l'artiste"
+                        aria-label="URL YouTube de la chaîne de l'artiste"
+                        @keyup.enter="addArtistCandidateManual(c)"
+                      />
+                      <button
+                        class="btn btn--sm"
+                        :disabled="artCandAdding[c.artist_id] || !artCandUrlFilled(c)"
+                        @click="addArtistCandidateManual(c)"
+                      >
+                        {{ artCandAdding[c.artist_id] ? 'Ajout…' : 'Ajouter' }}
+                      </button>
+                    </div>
+                    <p v-if="artCandError[c.artist_id]" class="chn-add-error">
+                      <AdminIcon name="alert-triangle" :size="13" /> {{ artCandError[c.artist_id] }}
+                    </p>
+                  </details>
+
+                  <!-- Deux écarts distincts, aucun ne sort l'artiste de la veille
+                       Deezer : « Pas de chaîne » = définitif (aucune chaîne n'existe),
+                       « Ne pas suivre » = réversible (le candidat re-surfacera plus
+                       tard ou via « Écartés »). -->
+                  <div class="chn-cand-dismiss-row">
+                    <button
+                      class="btn btn--sm chn-cand-dismiss"
+                      :disabled="artDismissing[c.artist_id]"
+                      @click="dismissArtistCandidate(c)"
+                    >
+                      {{ artDismissing[c.artist_id] ? 'Retrait…' : 'Pas de chaîne' }}
+                    </button>
+                    <button
+                      class="btn btn--sm chn-cand-dismiss"
+                      :disabled="artDismissing[c.artist_id]"
+                      @click="deferArtistCandidate(c)"
+                    >
+                      {{ artDismissing[c.artist_id] ? 'Retrait…' : 'Ne pas suivre' }}
+                    </button>
+                  </div>
+                  <p v-if="artDismissError[c.artist_id]" class="chn-add-error">
+                    <AdminIcon name="alert-triangle" :size="13" />
+                    {{ artDismissError[c.artist_id] }}
+                  </p>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div v-if="totalArtPages > 1" class="at-pager">
+        <button class="btn btn--sm" :disabled="artPage <= 1" @click="prevArtPage">Précédent</button>
+        <span class="at-pager-count">{{ artPage }} / {{ totalArtPages }}</span>
+        <button class="btn btn--sm" :disabled="artPage >= totalArtPages" @click="nextArtPage">
+          Suivant
+        </button>
+      </div>
+    </div>
+
     <!-- Ajouter une chaîne. Chemin principal = RECHERCHE par nom (on choisit la
          bonne chaîne dans une liste au lieu de coller une URL à l'aveugle) ;
          voie avancée = URL directe. POST /admin/channels {url, name?, channel_type?}
@@ -171,7 +576,7 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in visibleChannels" :key="item.id">
+            <tr v-for="item in channels" :key="item.id">
               <td data-label="Chaîne" data-lead>
                 <a
                   v-if="item.external_id"
@@ -241,435 +646,10 @@
         </table>
       </div>
 
-      <div v-if="channels.length > COLLAPSED_ROWS" class="at-pager">
-        <button class="btn btn--sm chn-show-more" @click="expandedChannels = !expandedChannels">
-          <AdminIcon
-            name="chevron"
-            :size="13"
-            class="chn-show-more-chev"
-            :class="{ open: expandedChannels }"
-          />
-          {{ expandedChannels ? 'Voir moins' : 'Voir plus' }}
-        </button>
-      </div>
-
-      <div v-if="expandedChannels && totalPages > 1" class="at-pager">
+      <div v-if="totalPages > 1" class="at-pager">
         <button class="btn btn--sm" :disabled="page <= 1" @click="prevPage">Précédent</button>
         <span class="at-pager-count">{{ page }} / {{ totalPages }}</span>
         <button class="btn btn--sm" :disabled="page >= totalPages" @click="nextPage">
-          Suivant
-        </button>
-      </div>
-    </div>
-
-    <!-- Candidats : chaînes connues de la base (trackid_index) pas encore curées,
-         triées par valeur de découverte (l'API les renvoie déjà ordonnées). Le nom
-         est connu mais pas l'URL YouTube. On propose une chaîne YouTube PRÉ-SÉLECTIONNÉE
-         (vignette) pour que l'admin la reconnaisse d'un coup d'œil : soit gratuitement
-         via le cache (c.preselect renvoyé par /candidates), soit sur clic explicite
-         « Pré-sélectionner » (1 appel /resolve = quota — JAMAIS à l'affichage). Une
-         porte de sortie « URL directe » reste dispo si la recherche ne trouve rien. -->
-    <div class="at-region chn-region">
-      <div class="at-head">
-        <h2 class="at-title">
-          Candidats
-          <span v-if="candidates.length" class="at-count">{{ fmtInt(candidates.length) }}</span>
-        </h2>
-      </div>
-
-      <div v-if="loadingCand" class="at-empty">Chargement…</div>
-      <div v-else-if="errorCand" class="at-empty">Erreur de chargement des candidats.</div>
-      <div v-else-if="candidates.length === 0" class="at-empty">Aucun candidat.</div>
-
-      <div v-else class="at-scroll">
-        <table class="at-table">
-          <thead>
-            <tr>
-              <th>Chaîne</th>
-              <th>Sets TrackID</th>
-              <th>Couverts</th>
-              <th>Ajouter</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="c in visibleCandidates" :key="c.name">
-              <td data-label="Chaîne" data-lead>
-                <span class="at-id">{{ c.name }}</span>
-              </td>
-              <td data-label="Sets TrackID">
-                <span class="at-tech">{{ fmtInt(c.trackid_count) }}</span>
-              </td>
-              <td data-label="Couverts">
-                <span class="at-tech">{{ fmtInt(c.set_count) }}</span>
-              </td>
-              <td data-label="Ajouter" data-stack>
-                <div class="chn-cand-pre">
-                  <!-- Pré-sélection : venue du cache (c.preselect, GRATUITE) OU d'une
-                       résolution locale. Suggéré = 1er résultat ; « choisir une autre »
-                       déplie le reste, DÉJÀ en mémoire → aucun nouvel appel. -->
-                  <template v-if="preselectFor(c)">
-                    <span class="chn-cand-pre-label">Chaîne suggérée</span>
-                    <ul class="chn-results">
-                      <li
-                        v-for="(r, i) in visiblePreselect(c)"
-                        :key="r.channel_id"
-                        class="chn-result"
-                        :class="{ 'chn-result--suggested': i === 0 }"
-                      >
-                        <img
-                          v-if="r.thumbnail_url"
-                          class="chn-result-thumb"
-                          :src="r.thumbnail_url"
-                          :alt="`Vignette de ${r.title}`"
-                          width="40"
-                          height="40"
-                          loading="lazy"
-                        />
-                        <span
-                          v-else
-                          class="chn-result-thumb chn-result-thumb--empty"
-                          aria-hidden="true"
-                        ></span>
-                        <div class="chn-result-body">
-                          <span class="chn-result-title">{{ r.title }}</span>
-                          <span v-if="r.description" class="chn-result-desc">{{
-                            r.description
-                          }}</span>
-                        </div>
-                        <a
-                          class="chn-result-open"
-                          :href="ytChannelUrl(r.channel_id)"
-                          target="_blank"
-                          rel="noopener"
-                          :aria-label="`Ouvrir ${r.title} sur YouTube`"
-                        >
-                          <AdminIcon name="external" :size="14" />
-                        </a>
-                        <button
-                          class="btn btn--sm btn--accent"
-                          :disabled="isAddingCandResult(c, r)"
-                          @click="addCandidateResult(c, r)"
-                        >
-                          {{ isAddingCandResult(c, r) ? 'Ajout…' : 'Ajouter' }}
-                        </button>
-                        <p v-if="candResultError(c, r)" class="chn-add-error chn-result-err">
-                          <AdminIcon name="alert-triangle" :size="13" /> {{ candResultError(c, r) }}
-                        </p>
-                      </li>
-                    </ul>
-                    <button
-                      v-if="othersFor(c).length"
-                      class="btn btn--sm chn-cand-more"
-                      @click="toggleExpand(c)"
-                    >
-                      <AdminIcon
-                        name="chevron"
-                        :size="13"
-                        class="chn-cand-more-chev"
-                        :class="{ open: candExpanded[c.name] }"
-                      />
-                      {{
-                        candExpanded[c.name]
-                          ? 'Masquer les autres'
-                          : `Choisir une autre chaîne (${othersFor(c).length})`
-                      }}
-                    </button>
-                  </template>
-
-                  <!-- Résolution tentée mais sans résultat exploitable. -->
-                  <p v-else-if="preselectAttempted(c)" class="chn-search-msg">
-                    Aucune chaîne trouvée.
-                  </p>
-
-                  <!-- Pas encore résolu : bouton explicite (1 recherche = quota). -->
-                  <template v-else>
-                    <button
-                      class="btn btn--sm btn--accent chn-cand-preselect"
-                      :disabled="candResolving[c.name]"
-                      @click="resolveCandidate(c)"
-                    >
-                      <AdminIcon name="search" :size="13" />
-                      {{ candResolving[c.name] ? 'Pré-sélection…' : 'Pré-sélectionner' }}
-                    </button>
-                    <p v-if="candResolveError[c.name]" class="chn-add-error">
-                      <AdminIcon name="alert-triangle" :size="13" /> {{ candResolveError[c.name] }}
-                    </p>
-                  </template>
-
-                  <!-- Porte de sortie : ajout par URL directe (si rien de trouvé). -->
-                  <details class="chn-cand-direct at-details">
-                    <summary class="chn-cand-direct-sum">
-                      <AdminIcon name="chevron" :size="13" class="at-details-chev" />
-                      URL directe
-                    </summary>
-                    <div class="chn-cand-add">
-                      <input
-                        v-model="candidateUrls[c.name]"
-                        class="chn-input chn-input--grow"
-                        type="text"
-                        placeholder="URL YouTube"
-                        aria-label="URL YouTube de la chaîne candidate"
-                        @keyup.enter="addCandidate(c)"
-                      />
-                      <button
-                        class="btn btn--sm"
-                        :disabled="candAdding[c.name] || !candidateUrlFilled(c)"
-                        @click="addCandidate(c)"
-                      >
-                        {{ candAdding[c.name] ? 'Ajout…' : 'Ajouter' }}
-                      </button>
-                    </div>
-                    <p v-if="candErrors[c.name]" class="chn-add-error">
-                      <AdminIcon name="alert-triangle" :size="13" /> {{ candErrors[c.name] }}
-                    </p>
-                  </details>
-
-                  <!-- Dernier recours : aucune chaîne n'existe pour ce candidat
-                       orga. On le retire du seed (marqueur « sans chaîne », keyé
-                       sur le nom brut). -->
-                  <button
-                    class="btn btn--sm chn-cand-dismiss"
-                    :disabled="candDismissing[c.name]"
-                    @click="dismissOrgCandidate(c)"
-                  >
-                    {{ candDismissing[c.name] ? 'Retrait…' : 'Pas de chaîne' }}
-                  </button>
-                  <p v-if="candDismissError[c.name]" class="chn-add-error">
-                    <AdminIcon name="alert-triangle" :size="13" /> {{ candDismissError[c.name] }}
-                  </p>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div v-if="candidates.length > COLLAPSED_ROWS" class="at-pager">
-        <button class="btn btn--sm chn-show-more" @click="expandedCand = !expandedCand">
-          <AdminIcon
-            name="chevron"
-            :size="13"
-            class="chn-show-more-chev"
-            :class="{ open: expandedCand }"
-          />
-          {{ expandedCand ? 'Voir moins' : 'Voir plus' }}
-        </button>
-      </div>
-    </div>
-
-    <!-- Candidats artistes : la cohorte d'artistes « veillables » (artist_cohort)
-         pas encore rattachée à une chaîne, classée par tier puis pertinence (l'API
-         renvoie déjà l'ordre). Le nom de l'artiste est connu, pas sa chaîne YouTube.
-         On propose une résolution ON-DEMAND (cascade Wikidata→MusicBrainz→recherche) :
-         GRATUITE via le cache (c.preselect renvoyé par /artist-candidates), sinon sur
-         clic explicite « Résoudre » (la recherche coûte du quota — JAMAIS à
-         l'affichage). Une chaîne « À vérifier » (NEEDS_VERIFY = résultat de recherche
-         non officiel) doit être contrôlée via ↗ avant confirmation. -->
-    <div class="at-region chn-region">
-      <div class="at-head">
-        <h2 class="at-title">
-          Candidats artistes
-          <span v-if="totalArtCand" class="at-count">{{ fmtInt(totalArtCand) }}</span>
-        </h2>
-        <!-- Portée de la cohorte proposée : par défaut seulement le T1 (perso +
-             actif) ; « Toute la cohorte » élargit à tous les tiers (tier_max=3). -->
-        <div class="at-seg" role="group" aria-label="Portée de la cohorte proposée">
-          <button class="at-seg-b" :class="{ active: !artFullCohort }" @click="setArtScope(false)">
-            Perso (T1)
-          </button>
-          <button class="at-seg-b" :class="{ active: artFullCohort }" @click="setArtScope(true)">
-            Toute la cohorte
-          </button>
-        </div>
-      </div>
-
-      <div v-if="loadingArt" class="at-empty">Chargement…</div>
-      <div v-else-if="errorArt" class="at-empty">Erreur de chargement des candidats artistes.</div>
-      <div v-else-if="artistCandidates.length === 0" class="at-empty">Aucun candidat artiste.</div>
-
-      <div v-else class="at-scroll">
-        <table class="at-table">
-          <thead>
-            <tr>
-              <th>Artiste</th>
-              <th>Tier</th>
-              <th>Sets</th>
-              <th>En bib</th>
-              <th>Chaîne</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="c in visibleArtistCandidates" :key="c.artist_id">
-              <td data-label="Artiste" data-lead>
-                <span class="at-id">{{ c.name }}</span>
-                <span class="chn-row-id">#{{ c.artist_id }}</span>
-              </td>
-              <td data-label="Tier">
-                <span class="at-pill at-pill--neutral">T{{ c.tier }}</span>
-              </td>
-              <td data-label="Sets">
-                <span class="at-tech">{{ fmtInt(c.nb_sets) }}</span>
-              </td>
-              <td data-label="En bib">
-                <span class="at-tech">{{ fmtInt(c.nb_lib) }}</span>
-              </td>
-              <td data-label="Chaîne" data-stack>
-                <div class="chn-cand-pre">
-                  <!-- Chaîne résolue exploitable (cache GRATUIT ou clic « Résoudre »)
-                       → carte + confirmation. -->
-                  <template v-if="artChannelFound(c)">
-                    <span class="chn-cand-pre-label">Chaîne suggérée</span>
-                    <ul class="chn-results">
-                      <li class="chn-result chn-result--suggested">
-                        <span
-                          class="chn-result-thumb chn-result-thumb--empty"
-                          aria-hidden="true"
-                        ></span>
-                        <div class="chn-result-body">
-                          <span class="chn-result-title">{{
-                            artResolution(c).channel_title || artResolution(c).channel_id
-                          }}</span>
-                          <span
-                            class="chn-art-meta"
-                            :class="{ 'chn-art-meta--verify': artNeedsVerify(c) }"
-                          >
-                            <AdminIcon
-                              :name="artNeedsVerify(c) ? 'alert-triangle' : 'check'"
-                              :size="12"
-                            />
-                            {{ artConfidenceLabel(c) }}
-                          </span>
-                        </div>
-                        <a
-                          class="chn-result-open"
-                          :href="artChannelHref(c)"
-                          target="_blank"
-                          rel="noopener"
-                          :aria-label="`Ouvrir ${artChannelName(c)} sur YouTube`"
-                        >
-                          <AdminIcon name="external" :size="14" />
-                        </a>
-                        <button
-                          class="btn btn--sm btn--accent"
-                          :disabled="artConfirming[c.artist_id]"
-                          @click="confirmArtistCandidate(c)"
-                        >
-                          {{ artConfirming[c.artist_id] ? 'Confirmation…' : 'Confirmer' }}
-                        </button>
-                        <p v-if="artConfirmError[c.artist_id]" class="chn-add-error chn-result-err">
-                          <AdminIcon name="alert-triangle" :size="13" />
-                          {{ artConfirmError[c.artist_id] }}
-                        </p>
-                      </li>
-                    </ul>
-                    <!-- NEEDS_VERIFY = résultat de recherche non officiel → à contrôler
-                         via ↗ avant de confirmer. -->
-                    <p v-if="artNeedsVerify(c)" class="chn-art-verify">
-                      <AdminIcon name="alert-triangle" :size="13" />
-                      Résultat de recherche non officiel — vérifie la chaîne via ↗ avant de
-                      confirmer.
-                    </p>
-                  </template>
-
-                  <!-- Résolution tentée mais sans chaîne exploitable → rien à confirmer. -->
-                  <p v-else-if="artResolveAttempted(c)" class="chn-search-msg">
-                    Aucune chaîne trouvée.
-                  </p>
-
-                  <!-- Pas encore résolu : bouton explicite (la recherche coûte du quota). -->
-                  <template v-else>
-                    <button
-                      class="btn btn--sm btn--accent chn-cand-preselect"
-                      :disabled="artResolving[c.artist_id]"
-                      @click="resolveArtistCandidate(c)"
-                    >
-                      <AdminIcon name="search" :size="13" />
-                      {{ artResolving[c.artist_id] ? 'Résolution…' : 'Résoudre' }}
-                    </button>
-                    <p v-if="artResolveError[c.artist_id]" class="chn-add-error">
-                      <AdminIcon name="alert-triangle" :size="13" />
-                      {{ artResolveError[c.artist_id] }}
-                    </p>
-                  </template>
-
-                  <!-- Porte de sortie (toujours dispo) : la résolution auto est
-                       fausse ou introuvable → l'admin colle l'URL de la BONNE chaîne.
-                       Rattachée à l'artiste (channel_type='artist' + artist_id) ; le
-                       nom d'affichage = le vrai titre YouTube résolu côté serveur. -->
-                  <details class="chn-cand-direct at-details">
-                    <summary class="chn-cand-direct-sum">
-                      <AdminIcon name="chevron" :size="13" class="at-details-chev" />
-                      Autre chaîne (URL directe)
-                    </summary>
-                    <div class="chn-cand-add">
-                      <input
-                        v-model="artCandUrls[c.artist_id]"
-                        class="chn-input chn-input--grow"
-                        type="text"
-                        placeholder="URL YouTube de l'artiste"
-                        aria-label="URL YouTube de la chaîne de l'artiste"
-                        @keyup.enter="addArtistCandidateManual(c)"
-                      />
-                      <button
-                        class="btn btn--sm"
-                        :disabled="artCandAdding[c.artist_id] || !artCandUrlFilled(c)"
-                        @click="addArtistCandidateManual(c)"
-                      >
-                        {{ artCandAdding[c.artist_id] ? 'Ajout…' : 'Ajouter' }}
-                      </button>
-                    </div>
-                    <p v-if="artCandError[c.artist_id]" class="chn-add-error">
-                      <AdminIcon name="alert-triangle" :size="13" /> {{ artCandError[c.artist_id] }}
-                    </p>
-                  </details>
-
-                  <!-- Deux écarts distincts, aucun ne sort l'artiste de la veille
-                       Deezer : « Pas de chaîne » = définitif (aucune chaîne n'existe),
-                       « Ne pas suivre » = réversible (le candidat re-surfacera plus
-                       tard ou via « Écartés »). -->
-                  <div class="chn-cand-dismiss-row">
-                    <button
-                      class="btn btn--sm chn-cand-dismiss"
-                      :disabled="artDismissing[c.artist_id]"
-                      @click="dismissArtistCandidate(c)"
-                    >
-                      {{ artDismissing[c.artist_id] ? 'Retrait…' : 'Pas de chaîne' }}
-                    </button>
-                    <button
-                      class="btn btn--sm chn-cand-dismiss"
-                      :disabled="artDismissing[c.artist_id]"
-                      @click="deferArtistCandidate(c)"
-                    >
-                      {{ artDismissing[c.artist_id] ? 'Retrait…' : 'Ne pas suivre' }}
-                    </button>
-                  </div>
-                  <p v-if="artDismissError[c.artist_id]" class="chn-add-error">
-                    <AdminIcon name="alert-triangle" :size="13" />
-                    {{ artDismissError[c.artist_id] }}
-                  </p>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div v-if="artistCandidates.length > COLLAPSED_ROWS" class="at-pager">
-        <button class="btn btn--sm chn-show-more" @click="expandedArt = !expandedArt">
-          <AdminIcon
-            name="chevron"
-            :size="13"
-            class="chn-show-more-chev"
-            :class="{ open: expandedArt }"
-          />
-          {{ expandedArt ? 'Voir moins' : 'Voir plus' }}
-        </button>
-      </div>
-
-      <div v-if="expandedArt && totalArtPages > 1" class="at-pager">
-        <button class="btn btn--sm" :disabled="artPage <= 1" @click="prevArtPage">Précédent</button>
-        <span class="at-pager-count">{{ artPage }} / {{ totalArtPages }}</span>
-        <button class="btn btn--sm" :disabled="artPage >= totalArtPages" @click="nextArtPage">
           Suivant
         </button>
       </div>
@@ -703,7 +683,11 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="d in visibleDismissed" :key="d.channel_id">
+            <tr
+              v-for="d in dismissedPager.items.value"
+              :key="d.channel_id"
+              class="chn-dismissed-row"
+            >
               <td data-label="Candidat" data-lead>
                 <span class="at-id">{{ d.name }}</span>
                 <span class="chn-dismiss-kind-tag">{{
@@ -741,15 +725,23 @@
         </table>
       </div>
 
-      <div v-if="dismissed.length > COLLAPSED_ROWS" class="at-pager">
-        <button class="btn btn--sm chn-show-more" @click="expandedDismissed = !expandedDismissed">
-          <AdminIcon
-            name="chevron"
-            :size="13"
-            class="chn-show-more-chev"
-            :class="{ open: expandedDismissed }"
-          />
-          {{ expandedDismissed ? 'Voir moins' : 'Voir plus' }}
+      <div v-if="dismissedPager.totalPages.value > 1" class="at-pager">
+        <button
+          class="btn btn--sm"
+          :disabled="dismissedPager.page.value <= 1"
+          @click="dismissedPager.prev"
+        >
+          Précédent
+        </button>
+        <span class="at-pager-count"
+          >{{ dismissedPager.page.value }} / {{ dismissedPager.totalPages.value }}</span
+        >
+        <button
+          class="btn btn--sm"
+          :disabled="dismissedPager.page.value >= dismissedPager.totalPages.value"
+          @click="dismissedPager.next"
+        >
+          Suivant
         </button>
       </div>
     </div>
@@ -760,10 +752,9 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import api from '../../utils/api.js'
 import AdminIcon from './AdminIcon.vue'
+import { useClientPager } from './clientPager.js'
 
 const PER_PAGE = 50
-// Nombre de lignes affichées quand un bloc est replié (bouton « Voir plus »).
-const COLLAPSED_ROWS = 5
 
 // Types de chaîne (String libre côté back — pas d'enum). Le libellé UI est en FR.
 const CHANNEL_TYPES = [
@@ -791,11 +782,6 @@ const watchedFilter = ref(null)
 const mutating = reactive({})
 
 const totalPages = computed(() => Math.ceil(total.value / PER_PAGE))
-// Repli : 5 premières lignes de la page tant que le bloc n'est pas déplié.
-const expandedChannels = ref(false)
-const visibleChannels = computed(() =>
-  expandedChannels.value ? channels.value : channels.value.slice(0, COLLAPSED_ROWS),
-)
 
 // ── Candidats (seed) ──
 const candidates = ref([])
@@ -817,11 +803,8 @@ const candExpanded = reactive({})
 // clé `${name}::${channel_id}` → ajout d'un résultat en vol / erreur inline.
 const candAddingResult = reactive({})
 const candResultErrors = reactive({})
-// Repli du seed candidats (5 premières lignes tant que non déplié).
-const expandedCand = ref(false)
-const visibleCandidates = computed(() =>
-  expandedCand.value ? candidates.value : candidates.value.slice(0, COLLAPSED_ROWS),
-)
+// Le seed n'est pas paginé côté serveur (limit 50) → pagination côté client.
+const candPager = useClientPager(candidates)
 // « Pas de chaîne » sur un candidat orga (keyé sur le nom) : retrait en vol / erreur.
 const candDismissing = reactive({})
 const candDismissError = reactive({})
@@ -847,11 +830,6 @@ const totalArtPages = computed(() => Math.ceil(totalArtCand.value / PER_PAGE))
 // Portée proposée : false = T1 (perso + actif, défaut) ; true = toute la cohorte
 // (tier_max=3). Le toggle recharge depuis la page 1.
 const artFullCohort = ref(false)
-// Repli de la liste des candidats artistes.
-const expandedArt = ref(false)
-const visibleArtistCandidates = computed(() =>
-  expandedArt.value ? artistCandidates.value : artistCandidates.value.slice(0, COLLAPSED_ROWS),
-)
 
 // ── Ajout d'une chaîne par URL (voie avancée) ──
 const addUrl = ref('')
@@ -1380,19 +1358,17 @@ function deferArtistCandidate(c) {
 }
 
 // ── Écartés (C14.b Lot 3) ──
-// Les marqueurs d'écart (artistes ET orga), triés par l'API. Repliable à 5 lignes.
+// Les marqueurs d'écart (artistes ET orga), triés par l'API, renvoyés en entier
+// → pagination côté client.
 const dismissed = ref([])
 const totalDismissed = ref(0)
 const loadingDismissed = ref(false)
 const errorDismissed = ref(false)
-const expandedDismissed = ref(false)
 // channel_id → réintégration en vol / erreur inline.
 const reinstating = reactive({})
 const reinstateError = reactive({})
 
-const visibleDismissed = computed(() =>
-  expandedDismissed.value ? dismissed.value : dismissed.value.slice(0, COLLAPSED_ROWS),
-)
+const dismissedPager = useClientPager(dismissed)
 
 // Libellé du genre d'écart : « Ne pas suivre » (deferred, réversible) sinon
 // « Pas de chaîne » (no_channel / marqueur legacy, définitif).
@@ -1531,6 +1507,14 @@ onMounted(() => {
 /* ── Espacement entre régions. ── */
 .chn-region {
   margin-top: var(--space-5);
+}
+/* D13 : la barre d'ajout suit désormais les candidats (À revoir → Gérer) ; le
+   premier bloc du wrap n'a pas de marge haute. */
+.chn-toolbar {
+  margin-top: var(--space-5);
+}
+.chn-wrap > :first-child {
+  margin-top: 0;
 }
 
 /* ── Cellules de ligne. ── */
@@ -1715,18 +1699,6 @@ onMounted(() => {
 }
 .chn-direct-desc {
   margin: var(--space-2) 0;
-}
-
-/* ── Voir plus / voir moins : repli d'un bloc à 5 lignes, posé dans un pied
-   .at-pager (filet haut, centré). ── */
-.chn-show-more {
-  color: var(--ink-2);
-}
-.chn-show-more-chev {
-  transition: transform 0.15s;
-}
-.chn-show-more-chev.open {
-  transform: rotate(180deg);
 }
 
 /* Deux écarts d'un candidat-artiste côte à côte. */

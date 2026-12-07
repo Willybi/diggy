@@ -132,6 +132,32 @@ async def list_auto(db: AsyncSession, *, limit: int = 50, offset: int = 0) -> di
     return {"total": total, "items": [_playlist_item(r) for r in rows]}
 
 
+async def list_manual(
+    db: AsyncSession, *, limit: int = 50, offset: int = 0
+) -> dict:
+    """Playlists followed by hand (``origin='manual'``) and still watched, most
+    recently created first (``created_at`` DESC NULLS LAST, ``id`` DESC
+    tie-break). Same shape as :func:`list_auto`. Read-only, no commit. Returns
+    ``{total, items}``."""
+    where = (WatchedEntity.origin == "manual") & (WatchedEntity.watched.is_(True))
+    total = (
+        await db.execute(select(func.count()).select_from(WatchedEntity).where(where))
+    ).scalar_one()
+    rows = (
+        await db.execute(
+            select(WatchedEntity)
+            .where(where)
+            .order_by(
+                WatchedEntity.created_at.desc().nulls_last(),
+                WatchedEntity.id.desc(),
+            )
+            .limit(limit)
+            .offset(offset)
+        )
+    ).scalars().all()
+    return {"total": total, "items": [_playlist_item(r) for r in rows]}
+
+
 def _retired_at(row: WatchedEntity) -> str:
     signals = row.signals if isinstance(row.signals, dict) else {}
     value = signals.get("retired_at")

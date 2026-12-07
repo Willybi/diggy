@@ -19,7 +19,6 @@ from sqlalchemy import (
     or_,
     select,
     text,
-    update,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1044,32 +1043,6 @@ async def resolve_flag(db: AsyncSession, flag_id: int, action: str) -> object:
     await db.commit()
     await db.refresh(flag)
     return flag
-
-
-async def reset_beatport(db: AsyncSession) -> dict:
-    """Reset all Beatport-sourced data."""
-    from models import CatalogEntry
-
-    r1 = await db.execute(
-        update(CatalogEntry).values(beatport_id=None, beatport_searched_at=None)
-    )
-    r2 = await db.execute(
-        update(CatalogEntry)
-        .where(CatalogEntry.bpm_source == "beatport")
-        .values(bpm=None, bpm_source=None)
-    )
-    r3 = await db.execute(
-        update(CatalogEntry)
-        .where(CatalogEntry.key_source == "beatport")
-        .values(key=None, key_source=None)
-    )
-    await db.commit()
-    return {
-        "status": "reset",
-        "cleared": r1.rowcount,
-        "bpm_reverted": r2.rowcount,
-        "key_reverted": r3.rowcount,
-    }
 
 
 async def enrich_single_beatport(

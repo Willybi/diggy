@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises, RouterLinkStub } from '@vue/test-utils'
 
 // AdminCohort talks to /api/admin/cohort (list + PATCH override) and dispatches a
 // Celery recompute polled through useTaskPoll — both mocked here (pattern:
-// AdminEnrichmentActions.test.js). The component links to the artist fiche via
+// AdminMaintenance.test.js). The component links to the artist fiche via
 // <router-link> → RouterLinkStub registered through global.components.
 const { apiMock, pollOpts } = vi.hoisted(() => ({
   apiMock: { get: vi.fn(), patch: vi.fn(), post: vi.fn() },
@@ -190,5 +190,113 @@ describe('AdminCohort', () => {
     await flushPromises()
 
     expect(wrapper.find('.ch-skip').exists()).toBe(true)
+  })
+
+  describe('name search (D13-L4)', () => {
+    beforeEach(() => vi.useFakeTimers())
+    afterEach(() => vi.useRealTimers())
+
+    async function typeSearch(wrapper, text) {
+      const input = wrapper.find('input.ch-search')
+      await input.setValue(text)
+      await vi.advanceTimersByTimeAsync(300)
+      await flushPromises()
+    }
+
+    it('debounces the search, sends a trimmed q and resets to page 1', async () => {
+      // 120 members → 3 pages; go to page 2 first.
+      apiMock.get.mockResolvedValue({ data: { total: 120, items: [cohortItem()] } })
+      const wrapper = mountCohort()
+      await flushPromises()
+      await btnByText(wrapper, 'Suivant').trigger('click')
+      await flushPromises()
+      expect(apiMock.get.mock.calls.at(-1)[1].params.page).toBe(2)
+
+      apiMock.get.mockClear()
+      await wrapper.find('input.ch-search').setValue('  schrott ')
+      await vi.advanceTimersByTimeAsync(299)
+      expect(apiMock.get).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await flushPromises()
+
+      expect(apiMock.get).toHaveBeenCalledTimes(1)
+      expect(apiMock.get).toHaveBeenCalledWith('/api/admin/cohort', {
+        params: { page: 1, page_size: 50, q: 'schrott' },
+      })
+    })
+
+    it('combines the search with the tier and override filters', async () => {
+      const wrapper = mountCohort()
+      await flushPromises()
+      await btnByText(wrapper, 'T2', '.ch-filters').trigger('click')
+      await flushPromises()
+      await typeSearch(wrapper, 'nina')
+
+      expect(apiMock.get.mock.calls.at(-1)[1].params).toEqual({
+        page: 1,
+        page_size: 50,
+        tier: 2,
+        q: 'nina',
+      })
+
+      await btnByText(wrapper, 'Épinglés', '.ch-filters').trigger('click')
+      await flushPromises()
+      expect(apiMock.get.mock.calls.at(-1)[1].params).toEqual({
+        page: 1,
+        page_size: 50,
+        tier: 2,
+        override: 'pinned',
+        q: 'nina',
+      })
+    })
+
+    it('shows a search-specific empty state', async () => {
+      const wrapper = mountCohort()
+      await flushPromises()
+      apiMock.get.mockResolvedValue({ data: { total: 0, items: [] } })
+      await typeSearch(wrapper, 'zzz')
+
+      expect(wrapper.find('.at-empty').text()).toContain('Aucun artiste ne correspond à « zzz »')
+    })
+
+    it('clearing the search drops q', async () => {
+      const wrapper = mountCohort()
+      await flushPromises()
+      await typeSearch(wrapper, 'nina')
+      await typeSearch(wrapper, '')
+      expect(apiMock.get.mock.calls.at(-1)[1].params).toEqual({ page: 1, page_size: 50 })
+      expect(wrapper.find('.at-empty').exists()).toBe(false)
+    })
+  })
+
+  describe('jobs panel (D13-L4)', () => {
+    it('hosts the recompute job in a closed jobs panel placed after the member list', async () => {
+      const wrapper = mountCohort()
+      await flushPromises()
+
+      const panel = wrapper.find('details.ajp')
+      expect(panel.exists()).toBe(true)
+      expect(panel.attributes('open')).toBeUndefined()
+      expect(panel.text()).toContain('Recalcul de la cohorte')
+      // Un seul job → pas de badge de compteur (uniforme avec Genres/Sets).
+      expect(panel.find('.ajp-count').exists()).toBe(false)
+      // The panel comes after the members region in the DOM.
+      const children = wrapper.find('.cohort-wrap').element.children
+      const order = Array.from(children).map((el) => el.className)
+      expect(order.findIndex((c) => c.includes('at-region'))).toBeLessThan(
+        order.findIndex((c) => c.includes('ajp')),
+      )
+    })
+
+    it('opens the panel while a recompute runs', async () => {
+      apiMock.post.mockResolvedValue({ data: { status: 'queued', task_id: 'zzz' } })
+      const wrapper = mountCohort()
+      await flushPromises()
+
+      await wrapper.find('.ajp .btn--accent').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('details.ajp').attributes('open')).toBeDefined()
+      expect(wrapper.find('.ch-running').exists()).toBe(true)
+    })
   })
 })

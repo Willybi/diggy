@@ -1,39 +1,5 @@
 <template>
   <section class="cohort-wrap">
-    <!-- Recalcul de la cohorte (job + poller) : dispatche la tâche Celery
-         recompute_artist_cohort et suit son avancement via /admin/tasks/{id}. -->
-    <div class="ch-toolbar">
-      <div class="ch-toolbar-body">
-        <h2 class="ch-toolbar-title">Recalcul de la cohorte</h2>
-        <p class="ch-toolbar-desc">
-          Recalcule les tiers depuis les signaux en base (lib, likes, sets, catalog). Les overrides
-          admin (épinglé, exclu, tier forcé) ne sont jamais écrasés.
-        </p>
-        <p v-if="recomputing" class="ch-running">
-          <AdminIcon name="arc" :size="13" /> Recalcul en cours…
-        </p>
-        <span v-else-if="recomputeSkipped" class="ch-skip">
-          <AdminIcon name="arc" :size="13" /> Déjà en cours
-        </span>
-        <div v-else-if="recomputePairs.length || recomputeError" class="ch-result">
-          <span v-for="(p, i) in recomputePairs" :key="i" class="ch-pair">
-            <span class="ch-num">{{ fmtInt(p.value) }}</span>
-            <span class="ch-lbl">{{ p.label }}</span>
-          </span>
-          <span v-if="recomputeError" class="ch-fail">
-            <AdminIcon name="alert-triangle" :size="13" />
-            <span class="ch-fail-word">Échec</span>
-            <span class="ch-fail-msg">{{ recomputeError }}</span>
-          </span>
-        </div>
-      </div>
-      <div class="ch-toolbar-action">
-        <button class="btn btn--sm btn--accent" :disabled="recomputing" @click="runRecompute">
-          {{ recomputing ? 'En cours…' : 'Recalculer la cohorte' }}
-        </button>
-      </div>
-    </div>
-
     <!-- Liste paginée des membres (socle .at-*). -->
     <div class="at-region">
       <div class="at-head">
@@ -42,6 +8,14 @@
           <span v-if="total" class="at-count">{{ fmtInt(total) }}</span>
         </h2>
         <div class="ch-filters">
+          <input
+            v-model="query"
+            class="ch-search"
+            type="search"
+            placeholder="Rechercher un artiste…"
+            aria-label="Rechercher un artiste par nom"
+            @input="onSearch"
+          />
           <div class="at-seg" role="group" aria-label="Filtrer par tier">
             <button
               v-for="opt in TIER_FILTERS"
@@ -69,6 +43,9 @@
 
       <div v-if="loading" class="at-empty">Chargement…</div>
       <div v-else-if="error" class="at-empty">Erreur de chargement de la cohorte.</div>
+      <div v-else-if="items.length === 0 && activeQuery" class="at-empty">
+        Aucun artiste ne correspond à « {{ activeQuery }} ».
+      </div>
       <div v-else-if="items.length === 0" class="at-empty">Aucun artiste dans la cohorte.</div>
 
       <div v-else class="at-scroll">
@@ -175,16 +152,54 @@
         </button>
       </div>
     </div>
+    <!-- Recalcul de la cohorte (job + poller) dans le panneau « Jobs manuels » (D13),
+         APRÈS la liste : ouvert d'office pendant un recalcul. Dispatche la tâche Celery
+         recompute_artist_cohort et suit son avancement via /admin/tasks/{id}. -->
+    <AdminJobsPanel :open="recomputing">
+      <div class="ch-toolbar">
+        <div class="ch-toolbar-body">
+          <h3 class="ch-toolbar-title">Recalcul de la cohorte</h3>
+          <p class="ch-toolbar-desc">
+            Recalcule les tiers depuis les signaux en base (lib, likes, sets, catalog). Les
+            overrides admin (épinglé, exclu, tier forcé) ne sont jamais écrasés.
+          </p>
+          <p v-if="recomputing" class="ch-running">
+            <AdminIcon name="arc" :size="13" /> Recalcul en cours…
+          </p>
+          <span v-else-if="recomputeSkipped" class="ch-skip">
+            <AdminIcon name="arc" :size="13" /> Déjà en cours
+          </span>
+          <div v-else-if="recomputePairs.length || recomputeError" class="ch-result">
+            <span v-for="(p, i) in recomputePairs" :key="i" class="ch-pair">
+              <span class="ch-num">{{ fmtInt(p.value) }}</span>
+              <span class="ch-lbl">{{ p.label }}</span>
+            </span>
+            <span v-if="recomputeError" class="ch-fail">
+              <AdminIcon name="alert-triangle" :size="13" />
+              <span class="ch-fail-word">Échec</span>
+              <span class="ch-fail-msg">{{ recomputeError }}</span>
+            </span>
+          </div>
+        </div>
+        <div class="ch-toolbar-action">
+          <button class="btn btn--sm btn--accent" :disabled="recomputing" @click="runRecompute">
+            {{ recomputing ? 'En cours…' : 'Recalculer la cohorte' }}
+          </button>
+        </div>
+      </div>
+    </AdminJobsPanel>
   </section>
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import api from '../../utils/api.js'
 import { useTaskPoll } from '../../composables/useTaskPoll.js'
 import AdminIcon from './AdminIcon.vue'
+import AdminJobsPanel from './AdminJobsPanel.vue'
 
 const PER_PAGE = 50
+const SEARCH_DEBOUNCE_MS = 300
 const TIERS = [1, 2, 3]
 
 // Filtres alignés sur le contrat API (GET /admin/cohort ?tier= ?override=).
@@ -207,6 +222,11 @@ const loading = ref(false)
 const error = ref(false)
 const tierFilter = ref(null)
 const overrideFilter = ref(null)
+// Recherche par nom (?q=) : `query` suit le champ, `activeQuery` = la valeur
+// effectivement envoyée (trimée) — c'est elle qui choisit l'état vide.
+const query = ref('')
+const activeQuery = ref('')
+let searchTimer = null
 // artist_id → true pendant qu'une mutation d'override est en vol (désactive la ligne).
 const mutating = reactive({})
 
@@ -230,6 +250,7 @@ async function fetchCohort() {
     const params = { page: page.value, page_size: PER_PAGE }
     if (tierFilter.value != null) params.tier = tierFilter.value
     if (overrideFilter.value != null) params.override = overrideFilter.value
+    if (activeQuery.value) params.q = activeQuery.value
     const { data } = await api.get('/api/admin/cohort', { params })
     items.value = data.items
     total.value = data.total
@@ -240,6 +261,19 @@ async function fetchCohort() {
   } finally {
     loading.value = false
   }
+}
+
+// Anti-rebond calqué sur le filtre d'AdminArtists ; une nouvelle recherche
+// repart de la page 1 et se combine aux filtres tier/override en cours.
+function onSearch() {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    const q = query.value.trim()
+    if (q === activeQuery.value) return
+    activeQuery.value = q
+    page.value = 1
+    fetchCohort()
+  }, SEARCH_DEBOUNCE_MS)
 }
 
 function setTier(v) {
@@ -368,28 +402,28 @@ async function runRecompute() {
 }
 
 onMounted(fetchCohort)
+onUnmounted(() => clearTimeout(searchTimer))
 </script>
 
 <style scoped>
-/* Le wrap est le conteneur de requête du toolbar (un élément ne peut pas être
-   requêté par sa PROPRE container-query → le toolbar est restylé via le wrap).
-   Les rangées d'actions, elles, sont dans .at-region (son propre conteneur). */
+/* Conteneurs de requête : la rangée de recalcul se résout sur le corps
+   d'AdminJobsPanel, l'en-tête et les actions de ligne sur .at-region. Le wrap reste
+   un conteneur de repli. La marge basse finale est portée par AdminJobsPanel. */
 .cohort-wrap {
   container-type: inline-size;
-  margin-bottom: var(--space-8);
+}
+.cohort-wrap > .at-region {
+  margin-bottom: var(--space-5);
 }
 
-/* ── Barre de recalcul : carte à bordure, déclencheur fer à droite. ── */
+/* ── Rangée de recalcul (archétype A) : le cadre de carte vient d'AdminJobsPanel,
+   déclencheur fer à droite. ── */
 .ch-toolbar {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-5);
-  margin-bottom: var(--space-5);
   padding: var(--space-4);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
 }
 .ch-toolbar-body {
   flex: 1;
@@ -480,6 +514,22 @@ onMounted(fetchCohort)
   gap: var(--space-2);
   flex-wrap: wrap;
 }
+/* Champ de recherche par nom (gabarit du filtre d'AdminArtists, hauteur alignée
+   sur le select des journaux). */
+.ch-search {
+  width: 220px;
+  height: 34px;
+  padding: 0 var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-sm);
+  font: 400 var(--fs-input)/1 var(--font-ui);
+  color: var(--ink);
+}
+.ch-search:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
 
 /* ── Cellules de ligne. ── */
 .ch-name {
@@ -528,9 +578,19 @@ onMounted(fetchCohort)
   cursor: default;
 }
 
-/* ── Responsive — palier unique 859 px. Le toolbar se requête via .cohort-wrap ;
-   les actions de ligne via .at-region (leur conteneur le plus proche). ── */
+/* ── Responsive — palier unique 859 px. La rangée de recalcul se requête via le
+   corps d'AdminJobsPanel ; filtres et actions de ligne via .at-region (leur
+   conteneur le plus proche). ── */
 @container (max-width: 859px) {
+  .ch-filters {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+  }
+  .ch-search {
+    width: 100%;
+    min-height: var(--touch-min);
+  }
   .ch-toolbar {
     flex-direction: column;
     align-items: stretch;

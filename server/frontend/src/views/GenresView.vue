@@ -30,20 +30,6 @@
       </div>
     </div>
 
-    <!-- Admin strip (is_admin only) -->
-    <div v-if="auth.user?.is_admin" class="admin-strip">
-      <div class="admin-block">
-        <span class="admin-label">Admin</span>
-        <span class="admin-txt">
-          <b>{{ fmtNum(unclassifiedCount) }}</b> {{ pl(unclassifiedCount, 'track', 'tracks') }} sans
-          genre attribué — à classer
-        </span>
-        <button class="btn btn--sm" :disabled="classifying" @click="launchClassify">
-          {{ classifying ? 'En cours…' : 'Lancer le classement auto' }}
-        </button>
-      </div>
-    </div>
-
     <!-- Pillar chips -->
     <FamilyChips v-model="familyFilter" :counts="familyCounts" />
 
@@ -143,8 +129,6 @@
 <script setup>
 import { ref, computed, watch, onMounted, onActivated } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import api from '../utils/api.js'
-import { useToast } from '../stores/toast.js'
 import { useAuthStore } from '../stores/auth.js'
 import { useOpinionsStore } from '../stores/opinions.js'
 import GenreCard from '../components/GenreCard.vue'
@@ -155,7 +139,7 @@ import SkeletonGrid from '../components/SkeletonGrid.vue'
 import { usePaginatedList } from '../composables/usePaginatedList.js'
 import { useUrlSync } from '../composables/useUrlSync.js'
 import { useScrollRestore } from '../composables/useScrollRestore.js'
-import { fmtNum, pl } from '../utils/format'
+import { fmtNum } from '../utils/format'
 
 // Explicit name so <KeepAlive :include> in App.vue matches this cached listing.
 defineOptions({ name: 'GenresView' })
@@ -169,8 +153,6 @@ const router = useRouter()
 const searchQuery = ref('')
 const sortBy = ref('tracks')
 const familyFilter = ref('all')
-const unclassifiedCount = ref(0)
-const classifying = ref(false)
 
 // Filters ↔ URL so a back-return restores them (must run before the refetch
 // watchers below, so the initial hydrate doesn't trigger a spurious fetch).
@@ -256,27 +238,6 @@ function showAll() {
   sortBy.value = 'tracks'
 }
 
-// ── Admin ──
-async function fetchUnclassifiedCount() {
-  if (!auth.user?.is_admin) return
-  try {
-    const { data } = await api.get('/api/admin/genres/unclassified-count')
-    unclassifiedCount.value = data.count
-  } catch {
-    useToast().show('Erreur lors du chargement des genres non classifiés')
-  }
-}
-
-async function launchClassify() {
-  classifying.value = true
-  try {
-    await api.post('/api/admin/genres/auto-classify', null)
-  } catch {
-    useToast().show('Erreur lors de la classification automatique')
-  }
-  classifying.value = false
-}
-
 // ── Sort & family filter: immediate reload (a facet pulls all pages) ──
 watch(sortBy, reload)
 watch(familyFilter, reload)
@@ -286,7 +247,6 @@ onMounted(() => {
     initialFetch: () => fetch(true),
     hydrate: (count) => (isFacet() ? facetFetch() : fetchUpTo(count)),
   })
-  fetchUnclassifiedCount()
 })
 
 // Cached return under <KeepAlive>: reactivated (no onMounted), rows/filters still
@@ -330,50 +290,6 @@ onActivated(() => {
   align-items: center;
   gap: var(--space-2);
   flex-wrap: wrap;
-}
-
-/* ── Admin strip (neutral: surface + hairline, no alert colour) ── */
-.admin-strip {
-  display: flex;
-  margin: 0 var(--page-px) var(--space-5);
-}
-.admin-block {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  border: 1px solid var(--line);
-  background: var(--surface-2);
-  border-radius: var(--r-md);
-  padding: var(--space-4);
-}
-.admin-label {
-  font: 600 var(--fs-nano)/1 var(--font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--ink-3);
-  background: var(--surface);
-  border: 1px solid var(--line-2);
-  border-radius: var(--r-xs);
-  padding: var(--space-1) var(--space-15);
-  flex: none;
-}
-.admin-txt {
-  font: 500 var(--fs-sm) var(--font-ui);
-  color: var(--ink-2);
-}
-.admin-txt b {
-  color: var(--ink);
-  font: 600 var(--fs-base) var(--font-mono);
-}
-/* Shared .btn handles the look; scoped: right-anchor in the strip + the
-   disabled state (absent from .btn) */
-.admin-block .btn {
-  margin-left: auto;
-}
-.admin-block .btn:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 
 /* ── Grid — never a single column (G13) ── */
@@ -485,7 +401,6 @@ onActivated(() => {
 @container (max-width: 640px) {
   .page-head,
   .genre-grid,
-  .admin-strip,
   .sentinel,
   .empty-search,
   .empty-facet {
@@ -496,31 +411,12 @@ onActivated(() => {
     padding-left: var(--page-px-mobile);
     padding-right: var(--page-px-mobile);
   }
-  .admin-strip {
-    margin-left: 0;
-    margin-right: 0;
-  }
   :deep(.search) {
     flex: 1 1 100%;
   }
   /* 2 fixed columns — never 1 (G13) */
   .genre-grid {
     grid-template-columns: repeat(2, 1fr);
-  }
-  /* Admin strip repli: text full-width, button full-width below (G11) */
-  .admin-block {
-    flex-wrap: wrap;
-    row-gap: var(--space-3);
-  }
-  .admin-txt {
-    flex-basis: 100%;
-    text-wrap: pretty;
-  }
-  .admin-block .btn {
-    margin-left: 0;
-    flex-basis: 100%;
-    width: 100%;
-    justify-content: center;
   }
 }
 </style>

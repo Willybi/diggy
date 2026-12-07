@@ -140,6 +140,61 @@ class TestCohortList:
         assert r2.json()["total"] == 5
         assert len(r2.json()["items"]) == 1
 
+    async def test_q_filters_name_case_insensitive(self, admin_client, db):
+        a1 = await _artist(db, "Nina Kraviz")
+        a2 = await _artist(db, "KRAVITZ Lenny")
+        a3 = await _artist(db, "Ben Klock")
+        for a in (a1, a2, a3):
+            await _cohort(db, a, tier=1, computed_tier=1)
+        await db.commit()
+
+        r = await admin_client.get("/api/admin/cohort?q=kRaV")
+        data = r.json()
+        assert data["total"] == 2
+        assert {i["artist_id"] for i in data["items"]} == {a1.id, a2.id}
+
+        # Combined with pagination: the total still honours the filter.
+        r2 = await admin_client.get("/api/admin/cohort?q=krav&page_size=1")
+        assert r2.json()["total"] == 2
+        assert len(r2.json()["items"]) == 1
+
+    async def test_q_combines_with_tier(self, admin_client, db):
+        a1 = await _artist(db, "Amelie Lens")
+        a2 = await _artist(db, "Amelie Other")
+        await _cohort(db, a1, tier=1, computed_tier=1)
+        await _cohort(db, a2, tier=2, computed_tier=2)
+        await db.commit()
+
+        r = await admin_client.get("/api/admin/cohort?q=amelie&tier=2")
+        data = r.json()
+        assert data["total"] == 1
+        assert data["items"][0]["artist_id"] == a2.id
+
+    async def test_q_like_metacharacters_literal(self, admin_client, db):
+        a1 = await _artist(db, "DJ 100%")
+        a2 = await _artist(db, "DJ 1000")
+        await _cohort(db, a1, tier=1, computed_tier=1)
+        await _cohort(db, a2, tier=1, computed_tier=1)
+        await db.commit()
+
+        r = await admin_client.get("/api/admin/cohort?q=100%25")
+        data = r.json()
+        assert data["total"] == 1
+        assert data["items"][0]["artist_id"] == a1.id
+
+    async def test_q_blank_is_no_filter(self, admin_client, db):
+        for i in range(3):
+            a = await _artist(db, f"Artist {i}")
+            await _cohort(db, a, tier=1, computed_tier=1)
+        await db.commit()
+
+        r = await admin_client.get("/api/admin/cohort?q=%20%20")
+        assert r.json()["total"] == 3
+
+    async def test_q_too_long_rejected(self, admin_client):
+        r = await admin_client.get("/api/admin/cohort?q=" + "x" * 101)
+        assert r.status_code == 422
+
 
 class TestCohortOverride:
     async def test_force_tier_updates_effective_tier(self, admin_client, db):

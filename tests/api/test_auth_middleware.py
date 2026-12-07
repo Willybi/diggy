@@ -137,7 +137,7 @@ class TestProtectedEndpoints:
 
     async def test_admin_no_token_returns_401(self, mw_client):
         client, _ = mw_client
-        r = await client.post("/api/admin/artists/sync")
+        r = await client.post("/api/admin/artists/link-deezer")
         assert r.status_code == 401
 
     async def test_watchlist_active_no_token_returns_401(self, mw_client):
