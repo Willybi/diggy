@@ -665,11 +665,137 @@ async def search_channels(
     return out
 
 
+def _int_stat(stats: dict, key: str) -> int:
+    try:
+        return int(stats.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+async def fetch_channels_info(
+    client: httpx.AsyncClient, channel_ids, api_key: str
+) -> dict[str, dict]:
+    """Return ``{channel_id: {"title", "subscribers", "video_count"}}`` (C14.d L4).
+
+    ``channels.list`` ``part=snippet,statistics``, ≤50 ids per call (1 quota unit
+    per call). A hidden subscriber count reads as 0. A channel missing from the
+    response (deleted, terminated) is absent from the dict. A key-level refusal
+    raises :class:`YouTubeQuotaError`, any other non-200 :class:`YouTubeHTTPError`.
+    A falsy ``api_key`` degrades to ``{}`` with a warning.
+    """
+    if not api_key:
+        logger.warning("fetch_channels_info: no YouTube Data API key — skipping")
+        return {}
+    ids: list[str] = []
+    for raw in channel_ids or []:
+        if raw and raw not in ids:
+            ids.append(raw)
+    out: dict[str, dict] = {}
+    for batch in _chunks(ids, _MAX_IDS_PER_CALL):
+        resp = await client.get(
+            f"{YOUTUBE_DATA_API}/channels",
+            params={
+                "part": "snippet,statistics",
+                "id": ",".join(batch),
+                "maxResults": _MAX_IDS_PER_CALL,
+                "key": api_key,
+            },
+        )
+        if resp.status_code != 200:
+            _raise_if_quota_stop(resp, "channels.list")
+            raise YouTubeHTTPError(resp.status_code, "channels.list")
+        for item in resp.json().get("items", []):
+            cid = item.get("id")
+            if not cid:
+                continue
+            stats = item.get("statistics") or {}
+            out[cid] = {
+                "title": (item.get("snippet") or {}).get("title"),
+                "subscribers": _int_stat(stats, "subscriberCount"),
+                "video_count": _int_stat(stats, "videoCount"),
+            }
+    return out
+
+
+async def _lookup_channel(
+    client: httpx.AsyncClient, param: str, value: str, api_key: str
+) -> str | None:
+    """One ``channels.list`` lookup by ``forHandle``/``forUsername`` (1 unit).
+
+    A key-level refusal raises :class:`YouTubeQuotaError`; a 5xx raises
+    :class:`YouTubeHTTPError`; another 4xx (malformed handle…) reads as "not found".
+    """
+    resp = await client.get(
+        f"{YOUTUBE_DATA_API}/channels",
+        params={"part": "id", param: value, "key": api_key},
+    )
+    if resp.status_code != 200:
+        _raise_if_quota_stop(resp, "channels.list")
+        if resp.status_code >= 500:
+            raise YouTubeHTTPError(resp.status_code, "channels.list")
+        return None
+    items = resp.json().get("items", [])
+    return items[0].get("id") if items else None
+
+
+async def resolve_channel_refs(
+    client: httpx.AsyncClient, refs, api_key: str
+) -> tuple[dict[tuple[str, str], str], int]:
+    """Turn ``parse_youtube_ref`` refs into « UC… » ids → ``(mapping, units)``.
+
+    ``mapping`` = ``{(kind, ref): channel_id}`` for the refs that resolved;
+    ``units`` = quota units spent. A ``channel_id`` ref costs nothing. A
+    ``handle`` → ``forHandle``, a ``user`` → ``forUsername`` (1 unit each). A
+    ``custom`` (/c/) ref has no direct lookup: tried as a handle, then as a
+    username; still unresolved → ignored. Never ``search.list`` (100 units, a
+    manual admin action only). A falsy ``api_key`` resolves only the
+    ``channel_id`` refs (warning).
+    """
+    mapping: dict[tuple[str, str], str] = {}
+    units = 0
+    warned = False
+    for item in refs or []:
+        if not item:
+            continue
+        kind, ref = item
+        if not ref or (kind, ref) in mapping:
+            continue
+        if kind == "channel_id":
+            mapping[(kind, ref)] = ref
+            continue
+        if not api_key:
+            if not warned:
+                logger.warning(
+                    "resolve_channel_refs: no YouTube Data API key — handles skipped"
+                )
+                warned = True
+            continue
+        if kind == "handle":
+            attempts = [("forHandle", ref)]
+        elif kind == "user":
+            attempts = [("forUsername", ref)]
+        elif kind == "custom":
+            attempts = [("forHandle", "@" + ref), ("forUsername", ref)]
+        else:
+            continue
+        for param, value in attempts:
+            units += 1
+            cid = await _lookup_channel(client, param, value, api_key)
+            if cid:
+                mapping[(kind, ref)] = cid
+                break
+    return mapping, units
+
+
 # ── Upsert ───────────────────────────────────────────────────────────────────
 
 
 async def upsert_youtube_set(
-    db: AsyncSession, *, video: dict, channel_name: str
+    db: AsyncSession,
+    *,
+    video: dict,
+    channel_name: str,
+    channel_external_id: str | None = None,
 ) -> tuple[DJSet, bool]:
     """Upsert a metadata-only YouTube ``DJSet``. Returns (set, created).
 
@@ -683,6 +809,9 @@ async def upsert_youtube_set(
 
     A new row is then reconciled with its twins, best-effort: a failure never undoes
     the creation. It runs after the artwork so a virtual parent can inherit it.
+
+    ``channel_external_id`` (C14.d) is the « UC… » id of the hosting channel when
+    the caller knows it; it is written when given, never cleared by ``None``.
     """
     video_id = video["video_id"]
     title = video.get("title") or "Untitled"
@@ -716,6 +845,8 @@ async def upsert_youtube_set(
     dj_set.duration_ms = video.get("duration_ms")
     dj_set.channel = channel_name
     dj_set.channel_canonical = canonicalize_channel(channel_name)
+    if channel_external_id:
+        dj_set.channel_external_id = channel_external_id
     dj_set.event_date = event_date
     dj_set.styles = []
     dj_set.search_text = search_fold(title)

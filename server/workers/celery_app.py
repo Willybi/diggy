@@ -235,14 +235,30 @@ celery_app.conf.update(
             "task": "workers.tasks.recompute_artist_cohort",
             "schedule": crontab(hour=4, minute=15),  # tous les jours à 4h15
         },
-        # C14.b — auto-lie la chaîne YouTube OFFICIELLE de chaque artiste de la
-        # cohorte via Wikidata (ancre deezer_id P2722 → P2397), gratuit (SPARQL
-        # sans quota). Placé à 04h30, APRÈS recompute-artist-cohort (04h15) pour
-        # voir la cohorte fraîche. Lecture Wikidata + title-check YouTube borné
-        # (aucune API Deezer/Beatport rate-limitée) → queue par défaut "celery",
-        # pas de task_route. Single-instance via lock:autolink_official_channels ;
-        # cap CHANNEL_AUTOLINK_MAX_PER_RUN sur les chaînes créées + dedup Redis →
-        # no-op sûr tant que la cohorte/clé est vide.
+        # C14.b/C14.d — liaison artiste → chaîne YouTube. Depuis C14.d L6 le run
+        # combine Wikidata (deezer_id P2722 → P2397, requête SPARQL groupée),
+        # MusicBrainz (1 req/s), Discogs (DISCOGS_TOKEN, seulement sans pick
+        # officiel) et les chaînes hébergeant les sets de l'artiste ; la décision
+        # est dans workers/channel_link_rules.py. Cas sûrs → lien auto, reste →
+        # channel_link_proposals (« à valider »), organisateurs → propositions.
+        # Mode CHANNEL_AUTOLINK_MODE : shadow (DÉFAUT, aucun lien créé, les
+        # décisions auto deviennent des propositions decision='auto') | live.
+        # Ordre : synchro surveillance → remplissage sets.channel_external_id
+        # (CHANNEL_SET_FILL_MAX_UNITS) → cohorte T1 → T2 → reste (hors cohorte,
+        # lien DJ sur un set fiable) → organisateurs. Dédup Redis par artiste
+        # yt:chanlink:v1:{id} (CHANNEL_LINK_DEDUP_TTL, 60 j). Budget YouTube par
+        # run CHANNEL_AUTOLINK_YT_UNITS_PER_RUN (défaut 500, jamais search.list).
+        # Placé à 04h30, APRÈS recompute-artist-cohort (04h15) pour voir la
+        # cohorte fraîche. Aucune API Deezer/Beatport → queue par défaut
+        # "celery". Single-instance via lock:autolink_official_channels.
+        # LIER ≠ SURVEILLER — une chaîne liée n'est surveillée (RSS + backfill
+        # historique, ~20 unités de quota) que si l'artiste est en tier 1 ; la
+        # synchro en tête de run suit le tier sur les lignes auto-gérées (sauf
+        # bascule manuelle admin, signals.watch_manual).
+        # Plafonds : CHANNEL_AUTOLINK_MAX_PER_RUN = liens auto créés (shadow :
+        # propositions auto ; défaut 2000, 0 = kill switch) ;
+        # CHANNEL_AUTOLINK_MAX_WATCHED_PER_RUN = chaînes surveillées créées +
+        # backfills lancés (défaut 100).
         "autolink-official-channels-daily": {
             "task": "workers.tasks.autolink_official_channels",
             "schedule": crontab(hour=4, minute=30),  # tous les jours à 4h30

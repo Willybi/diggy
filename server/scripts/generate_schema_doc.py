@@ -80,6 +80,7 @@ DOMAIN_ORDER: list[tuple[str, list[str]]] = [
             "user_set_follows",
             "trackid_index",
             "channels",
+            "channel_link_proposals",
         ],
     ),
     (

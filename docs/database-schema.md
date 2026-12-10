@@ -1,7 +1,7 @@
 # Diggy - Database Schema
 
 > **Auto-generated** from `server/api/models/`. Do not edit below the MANUAL block — regenerate via `/schema_doc`.
-> 37 tables across 7 domains.
+> 38 tables across 7 domains.
 
 <!-- MANUAL:BEGIN -->
 ## Conventions & domain rules
@@ -81,7 +81,7 @@ is auto-generated — do not edit it directly.
 **Users:** `users` · `user_opinions` · `user_collections` · `collection_items` · `collection_folders`
 **Radar:** `watched_entities` · `playlist_candidates` · `user_follows` · `radar_tracks` · `radar_trends` · `editorial_chart_entries` · `user_radar_state`
 **Artists:** `artists` · `artist_aliases` · `artist_flags` · `followed_artists` · `artist_activity` · `artist_cohort`
-**Sets:** `sets` · `set_artists` · `set_tracks` · `set_flags` · `user_set_follows` · `trackid_index` · `channels`
+**Sets:** `sets` · `set_artists` · `set_tracks` · `set_flags` · `user_set_follows` · `trackid_index` · `channels` · `channel_link_proposals`
 **Genres:** `genre_nodes` · `genre_edges` · `genre_mappings`
 **System:** `admin_audit_log` · `crawl_logs` · `metric_snapshots`
 
@@ -618,8 +618,10 @@ PK: `id`
 | `channel_canonical` | String(255) | yes |  |  |  |
 | `tracklist_source` | String(20) | yes |  |  |  |
 | `tracklist_checked_at` | DateTime(tz) | yes |  |  |  |
+| `channel_external_id` | String(64) | yes |  |  |  |
 
 **Indexes:**
+- `ix_sets_channel_external_id`: `channel_external_id`
 - `ix_sets_parent_set_id`: `parent_set_id`
 
 **Unique constraints:**
@@ -773,6 +775,36 @@ PK: `id`
 
 **Unique constraints:**
 - `platform`, `external_id` (`uq_channel_platform_external`)
+
+### `channel_link_proposals`
+
+PK: `id`
+
+| Column | Type | Nullable | Unique | FK | Default |
+|--------|------|----------|--------|----|---------|
+| `id` **PK** | Integer | no |  |  |  |
+| `subject_kind` | String(20) | no |  |  |  |
+| `subject_key` | String(300) | no |  |  |  |
+| `artist_id` | Integer | yes |  | FK → artists.id ON DELETE CASCADE |  |
+| `org_name` | String(255) | yes |  |  |  |
+| `proposal_kind` | String(20) | no |  |  | server_default='link', default='link' |
+| `platform` | String(20) | no |  |  | server_default='youtube', default='youtube' |
+| `proposed_external_id` | String(64) | no |  |  |  |
+| `proposed_name` | String(255) | yes |  |  |  |
+| `current_channel_id` | Integer | yes |  | FK → channels.id ON DELETE CASCADE |  |
+| `decision` | String(20) | no |  |  |  |
+| `reason` | String(64) | yes |  |  |  |
+| `sources` | JSON | yes |  |  |  |
+| `state` | String(20) | no |  |  | server_default='pending', default='pending' |
+| `created_at` | DateTime(tz) | yes |  |  | server_default=now() |
+| `updated_at` | DateTime(tz) | yes |  |  | server_default=now() |
+| `decided_at` | DateTime(tz) | yes |  |  |  |
+
+**Indexes:**
+- `ix_channel_link_proposals_state`: `state`
+
+**Unique constraints:**
+- `subject_key`, `proposed_external_id` (`uq_channel_link_proposal`)
 
 ## Genres
 

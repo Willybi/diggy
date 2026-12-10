@@ -231,7 +231,9 @@ onMounted(loadBacklog)
 // Clé = id d'onglet, ou 'tab/sub' pour le sous-onglet qui porte la file :
 //   artists, artists/flags        = artist_flags.pending        (flags artistes à valider)
 //   sets                          = sets.flags_pending          (set-flags de dédup à revoir)
-//   sources, sources/playlists    = playlists.candidates_pending (playlists découvertes à trier)
+//   sources                       = playlists.candidates_pending + channels.proposals_pending
+//   sources/playlists             = playlists.candidates_pending (playlists découvertes à trier)
+//   sources/channels              = channels.proposals_pending   (liaisons chaîne YouTube à valider, C14.d)
 //   system, system/dlq            = crawl.dlq                   (DLQ ; null si Redis down → 0)
 //   overview / genres → aucun badge.
 const badges = computed(() => {
@@ -239,13 +241,15 @@ const badges = computed(() => {
   if (!b) return {}
   const artistFlags = b.artist_flags?.pending || 0
   const candidates = b.playlists?.candidates_pending || 0
+  const channelProposals = b.channels?.proposals_pending || 0
   const dlq = b.crawl?.dlq || 0
   return {
     artists: artistFlags,
     'artists/flags': artistFlags,
     sets: b.sets?.flags_pending || 0,
-    sources: candidates,
+    sources: candidates + channelProposals,
     'sources/playlists': candidates,
+    'sources/channels': channelProposals,
     system: dlq,
     'system/dlq': dlq,
   }

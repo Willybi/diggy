@@ -279,6 +279,10 @@ class PlaylistsBacklog(BaseModel):
     candidates_pending: int
 
 
+class ChannelsBacklog(BaseModel):
+    proposals_pending: int
+
+
 class BacklogResponse(BaseModel):
     captured_at: str | None = None
     beatport: EnrichBacklog
@@ -290,6 +294,7 @@ class BacklogResponse(BaseModel):
     catalog: CatalogBacklog
     crawl: CrawlBacklog
     playlists: PlaylistsBacklog
+    channels: ChannelsBacklog
 
 
 # ---------- Dead-letter queue ----------

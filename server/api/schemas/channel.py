@@ -161,3 +161,62 @@ class ChannelUpdateIn(BaseModel):
     excluded: bool | None = None
     channel_type: str | None = None
     artist_id: int | None = None
+
+
+# ── Channel link proposals (C14.d, L7) ────────────────────────────────────────
+
+
+class ProposalCurrentChannelOut(BaseModel):
+    """The channel currently linked to the subject (target of a 'replace')."""
+
+    id: int
+    external_id: str | None = None
+    name: str
+    watched: bool
+
+
+class ChannelProposalOut(BaseModel):
+    """A proposed subject ↔ channel link queued by the nightly autolink task.
+
+    ``subject_kind`` 'artist' | 'organizer'; ``proposal_kind`` 'link' | 'replace';
+    ``decision`` 'auto' (shadow mode: what the task would have linked alone) |
+    'review'; ``state`` 'pending' | 'accepted' | 'rejected'. ``tier`` is the
+    artist's cohort tier (None outside the cohort / for an organizer).
+    """
+
+    id: int
+    subject_kind: str
+    subject_key: str
+    artist_id: int | None = None
+    artist_name: str | None = None
+    tier: int | None = None
+    org_name: str | None = None
+    proposal_kind: str
+    platform: str
+    proposed_external_id: str
+    proposed_name: str | None = None
+    current_channel_id: int | None = None
+    current_channel: ProposalCurrentChannelOut | None = None
+    decision: str
+    reason: str | None = None
+    sources: dict | list | None = None
+    state: str
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    decided_at: datetime | None = None
+
+
+class ChannelProposalListOut(BaseModel):
+    total: int
+    items: list[ChannelProposalOut]
+
+
+class ChannelProposalAcceptIn(BaseModel):
+    # None = default rule (artist: watched when cohort tier 1, kept in sync by the
+    # nightly task; organizer: watched). An explicit value is applied and frozen.
+    watched: bool | None = None
+
+
+class ChannelProposalAcceptOut(BaseModel):
+    proposal: ChannelProposalOut
+    channel: ChannelOut

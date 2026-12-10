@@ -266,6 +266,7 @@ class TestBacklogResponse:
         assert data["catalog"] == {"bpm_missing": 0}
         assert data["crawl"]["playlists_due"] == 0
         assert data["playlists"] == {"candidates_pending": 0}
+        assert data["channels"] == {"proposals_pending": 0}
 
     async def test_partial_payload_does_not_raise(self, admin_client, db):
         # A payload missing whole sections must collapse to 0, never KeyError.
@@ -305,4 +306,5 @@ class TestBacklogResponse:
             "catalog",
             "crawl",
             "playlists",
+            "channels",
         }

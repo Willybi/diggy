@@ -266,7 +266,33 @@ describe('AdminView', () => {
     const wrapper = await mountView('sources', 'channels')
     expect(norm(tabByLabel(wrapper, 'Sources').find('.tab-badge').text())).toBe('49')
     expect(norm(subByLabel(wrapper, 'Playlists').find('.tab-badge').text())).toBe('49')
+    // Clé channels absente du backlog → aucun badge sur le sous-onglet Chaînes.
     expect(subByLabel(wrapper, 'Chaînes YouTube').find('.tab-badge').exists()).toBe(false)
+  })
+
+  // C14.d : la clé channels absente du fixture ci-dessus = aucun badge Chaînes.
+  it('badges Sources with candidates + channel proposals, Chaînes YouTube with proposals', async () => {
+    const b = backlogFixture()
+    b.playlists.candidates_pending = 49
+    b.channels = { proposals_pending: 8 }
+    apiMock.get.mockReset()
+    apiMock.get.mockResolvedValue({ data: b })
+    const wrapper = await mountView('sources', 'playlists')
+    expect(norm(tabByLabel(wrapper, 'Sources').find('.tab-badge').text())).toBe('57')
+    expect(norm(subByLabel(wrapper, 'Playlists').find('.tab-badge').text())).toBe('49')
+    expect(norm(subByLabel(wrapper, 'Chaînes YouTube').find('.tab-badge').text())).toBe('8')
+  })
+
+  it('badges Sources with channel proposals alone when no playlist candidate waits', async () => {
+    const b = backlogFixture()
+    b.playlists.candidates_pending = 0
+    b.channels = { proposals_pending: 3 }
+    apiMock.get.mockReset()
+    apiMock.get.mockResolvedValue({ data: b })
+    const wrapper = await mountView('sources', 'channels')
+    expect(norm(tabByLabel(wrapper, 'Sources').find('.tab-badge').text())).toBe('3')
+    expect(subByLabel(wrapper, 'Playlists').find('.tab-badge').exists()).toBe(false)
+    expect(norm(subByLabel(wrapper, 'Chaînes YouTube').find('.tab-badge').text())).toBe('3')
   })
 
   it('badges Système and its DLQ sub-tab with the DLQ count', async () => {

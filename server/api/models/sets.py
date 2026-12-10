@@ -99,9 +99,14 @@ class DJSet(Base):
     # description + comments.
     tracklist_source = Column(String(20), nullable=True)
     tracklist_checked_at = Column(DateTime(timezone=True), nullable=True)
+    # C14.d: YouTube « UC… » id of the channel hosting the video, NULL if unknown.
+    # Written when the video is read anyway (crawl / backfill / tracklist fetch).
+    # NOT a link to `channels` (no FK): a set's host channel may be unwatched.
+    channel_external_id = Column(String(64), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("external_id", "source", name="uq_set_external_source"),
+        Index("ix_sets_channel_external_id", "channel_external_id"),
     )
 
     tracks = relationship(

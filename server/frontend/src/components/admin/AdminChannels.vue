@@ -1,5 +1,10 @@
 <template>
   <section class="chn-wrap">
+    <!-- À valider (C14.d) : propositions nocturnes de liaison chaîne ↔ artiste /
+         organisateur. Une décision crée ou met à jour une chaîne → on recharge la
+         liste des chaînes et les candidats artistes. -->
+    <AdminChannelProposals @decided="onProposalDecided" />
+
     <!-- Candidats : chaînes connues de la base (trackid_index) pas encore curées,
          triées par valeur de découverte (l'API les renvoie déjà ordonnées). Le nom
          est connu mais pas l'URL YouTube. On propose une chaîne YouTube PRÉ-SÉLECTIONNÉE
@@ -614,8 +619,8 @@
                 <span v-else class="chn-muted">—</span>
               </td>
               <td data-label="Surveillée">
-                <span class="at-pill" :class="item.watched ? 'at-pill--ok' : 'at-pill--neutral'">
-                  {{ item.watched ? 'Oui' : 'Non' }}
+                <span class="at-pill" :class="watchedPillClass(item)">
+                  {{ watchedLabel(item) }}
                 </span>
               </td>
               <td data-label="Exclue">
@@ -752,6 +757,7 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import api from '../../utils/api.js'
 import AdminIcon from './AdminIcon.vue'
+import AdminChannelProposals from './AdminChannelProposals.vue'
 import { useClientPager } from './clientPager.js'
 
 const PER_PAGE = 50
@@ -1410,6 +1416,21 @@ async function reinstateDismissed(d) {
   } finally {
     reinstating[d.channel_id] = false
   }
+}
+
+// Colonne « Surveillée » : depuis C14.d une chaîne peut être liée (acceptée) sans
+// être surveillée — on le dit explicitement plutôt qu'un simple « Non ».
+function watchedLabel(item) {
+  if (item.watched) return 'Oui'
+  return item.excluded ? 'Non' : 'Liée, non surveillée'
+}
+function watchedPillClass(item) {
+  return item.watched ? 'at-pill--ok' : 'at-pill--neutral'
+}
+
+function onProposalDecided() {
+  fetchChannels()
+  fetchArtistCandidates()
 }
 
 onMounted(() => {

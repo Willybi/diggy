@@ -657,3 +657,25 @@ class TestBackfillCore:
         assert stats["sets_created"] == 1  # only the first batch processed
         assert stats["deadline_hit"] is True
         assert count == 1
+
+
+class TestBackfillRecordsChannelExternalId:
+    def test_set_carries_the_backfilled_channel_id(self, youtube_task, monkeypatch):
+        """C14.d / L1: the backfilled channel's « UC… » id lands on the set."""
+
+        def _read(session):
+            from models import DJSet
+
+            return [s.channel_external_id for s in session.query(DJSet).all()]
+
+        out = _run_backfill_core(
+            lambda s: _seed_channel(s, channel_id=1, external_id="UCbackfill"),
+            _read,
+            channel_id=1,
+            api_key="KEY",
+            deadline=float("inf"),
+            uploads=[_video("VID_HIST", "Full Set at Ritter Butzke")],
+            durations={"VID_HIST": 3600},
+            monkeypatch=monkeypatch,
+        )
+        assert out["snapshot"] == ["UCbackfill"]

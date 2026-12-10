@@ -49,6 +49,94 @@ YOUTUBE_CRAWL_DEADLINE_MARGIN = int(
     os.environ.get("YOUTUBE_CRAWL_DEADLINE_MARGIN", "120")
 )
 
+# ── Per-tier cadence (C14.d L3) ───────────────────────────────────────────────
+# A channel's feed is only re-read when it is « due », from how recently it
+# PUBLISHED a set (``channels.signals.last_set_at`` = the video publication date,
+# never the Diggy creation time nor the run time): < ACTIVE days → daily,
+# < WARM days → every WARM_EVERY days, else (or no set known) → every COLD_EVERY
+# days. A never-checked channel is always due. Read at import like the other
+# module knobs (a `docker compose up -d` applies a change).
+YOUTUBE_CADENCE_ACTIVE_DAYS = float(os.environ.get("YOUTUBE_CADENCE_ACTIVE_DAYS", "60"))
+YOUTUBE_CADENCE_WARM_DAYS = float(os.environ.get("YOUTUBE_CADENCE_WARM_DAYS", "180"))
+YOUTUBE_CADENCE_WARM_EVERY = float(os.environ.get("YOUTUBE_CADENCE_WARM_EVERY", "3"))
+YOUTUBE_CADENCE_COLD_EVERY = float(os.environ.get("YOUTUBE_CADENCE_COLD_EVERY", "7"))
+# The beat fires every 24h sharp but last_checked_at is stamped DURING the previous
+# run, so a strict threshold would skip every other run (CLAUDE.md pitfall, same
+# value as tasks/radar.py + tasks/sets.py).
+CADENCE_SLACK_DAYS = 0.25  # 6h: queue latency + crawl duration + clock skew
+
+
+def _as_utc(dt):
+    """Normalize a naive datetime (SQLite test runs) to UTC; PG returns aware."""
+    from datetime import timezone
+
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _to_utc_datetime(value):
+    """A feed ``published`` datetime or a ``played_date`` Date → aware UTC
+    datetime (a Date becomes midnight UTC; an ISO string from SQLite is parsed).
+    None or unparsable → None."""
+    from datetime import date, datetime, timezone
+
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            try:
+                value = date.fromisoformat(value)
+            except ValueError:
+                return None
+    if isinstance(value, datetime):
+        return _as_utc(value)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    return None
+
+
+def _parse_last_set_at(signals):
+    """``signals.last_set_at`` (ISO UTC) → aware datetime, or None if absent or
+    malformed (a bad value must never crash the run — it re-initialises)."""
+    from datetime import datetime
+
+    raw = (signals or {}).get("last_set_at") if isinstance(signals, dict) else None
+    if not raw:
+        return None
+    try:
+        return _as_utc(datetime.fromisoformat(raw))
+    except (TypeError, ValueError):
+        return None
+
+
+def _channel_cadence_days(now, last_set_at):
+    """Re-read interval (days) for a channel whose last set dates ``last_set_at``."""
+    if last_set_at is None:
+        return YOUTUBE_CADENCE_COLD_EVERY
+    age_days = (now - _as_utc(last_set_at)).total_seconds() / 86400
+    if age_days < YOUTUBE_CADENCE_ACTIVE_DAYS:
+        return 1.0
+    if age_days < YOUTUBE_CADENCE_WARM_DAYS:
+        return YOUTUBE_CADENCE_WARM_EVERY
+    return YOUTUBE_CADENCE_COLD_EVERY
+
+
+def _is_channel_due(now, last_checked_at, last_set_at) -> bool:
+    """PURE: is the channel due for a feed read at ``now``?
+
+    Never checked → due. Otherwise due once the elapsed time since the last check
+    exceeds the tier interval minus ``CADENCE_SLACK_DAYS``.
+    """
+    if last_checked_at is None:
+        return True
+    min_days = _channel_cadence_days(now, last_set_at)
+    elapsed = (now - _as_utc(last_checked_at)).total_seconds() / 86400
+    return elapsed > min_days - CADENCE_SLACK_DAYS
+
+
 # ── Backfill (L7): one-shot historical catch-up dispatched on channel add ─────
 # Same shape and rules as the crawl limits — own lock TTL STRICTLY above the hard
 # time_limit, soft/time_limit + deadline margin as module constants shared by the
@@ -192,6 +280,10 @@ async def _crawl_channels(session_factory, client, limiter, *, api_key, deadline
     ``feed_error_codes`` ("404:150, 500:1") when a feed failed. ``channels`` counts
     the feeds actually read, ``channels_total`` the worklist: a run that misses most
     channels still ends in ``success``, so the gap must stay visible in crawl_logs.
+
+    Since C14.d L3 only the DUE channels are read (:func:`_is_channel_due`):
+    ``channels_total`` stays the watched total, ``due_total`` the worklist kept and
+    ``skipped_not_due`` the rest (neither read nor stamped).
     """
     from collections import Counter
     from datetime import datetime, timezone
@@ -227,7 +319,13 @@ async def _crawl_channels(session_factory, client, limiter, *, api_key, deadline
     # tuples (detached) so no per-channel commit expires ORM state.
     async with session_factory() as db:
         result = await db.execute(
-            select(Channel.id, Channel.external_id, Channel.name)
+            select(
+                Channel.id,
+                Channel.external_id,
+                Channel.name,
+                Channel.last_checked_at,
+                Channel.signals,
+            )
             .where(
                 Channel.platform == "youtube",
                 Channel.watched.is_(True),
@@ -236,10 +334,32 @@ async def _crawl_channels(session_factory, client, limiter, *, api_key, deadline
             )
             .order_by(Channel.last_checked_at.asc().nulls_first())
         )
-        worklist = result.all()
-    stats["channels_total"] = len(worklist)
+        candidates = result.all()
+        # last_set_at fallback for channels that never had it stamped: ONE grouped
+        # read of the youtube sets, by channel id, else by channel name for the
+        # sets created before channel_external_id existed.
+        init_last_set = {}
+        if any(_parse_last_set_at(row.signals) is None for row in candidates):
+            init_last_set = await _load_last_set_fallback(db, candidates)
+    stats["channels_total"] = len(candidates)
 
-    for chan_id, external_id, chan_name in worklist:
+    # Per-tier cadence (C14.d L3): keep only the DUE channels, order preserved.
+    now_run = datetime.now(timezone.utc)
+    worklist = []
+    for row in candidates:
+        last_set_at = _parse_last_set_at(row.signals)
+        stored = last_set_at is not None
+        if last_set_at is None:
+            last_set_at = init_last_set.get(row.id)
+        if _is_channel_due(now_run, row.last_checked_at, last_set_at):
+            # Only an INITIALISED value (not already in signals) is written back.
+            worklist.append(
+                (row.id, row.external_id, row.name, None if stored else last_set_at)
+            )
+    stats["due_total"] = len(worklist)
+    stats["skipped_not_due"] = len(candidates) - len(worklist)
+
+    for chan_id, external_id, chan_name, init_set_at in worklist:
         # AV9 deadline: exit cleanly BEFORE the next channel (never mid-write).
         if time.monotonic() >= deadline:
             stats["deadline_hit"] = True
@@ -341,6 +461,8 @@ async def _crawl_channels(session_factory, client, limiter, *, api_key, deadline
         #    the work survives an interruption.
         async with session_factory() as db:
             created_here = 0
+            # Most recent PUBLICATION date among the sets created here (C14.d L3).
+            newest_published = None
             for v in fresh:
                 secs = durations.get(v["video_id"])
                 if not youtube.is_set_duration(secs):
@@ -349,10 +471,18 @@ async def _crawl_channels(session_factory, client, limiter, *, api_key, deadline
                 enriched = {**v, "duration_ms": secs * 1000}
                 try:
                     _dj, created = await youtube.upsert_youtube_set(
-                        db, video=enriched, channel_name=chan_name
+                        db,
+                        video=enriched,
+                        channel_name=chan_name,
+                        channel_external_id=external_id,
                     )
                     if created:
                         created_here += 1
+                        published = _to_utc_datetime(v.get("published"))
+                        if published is not None and (
+                            newest_published is None or published > newest_published
+                        ):
+                            newest_published = published
                 except Exception:
                     logger.exception(
                         "crawl_youtube_channels: upsert failed for video %s "
@@ -362,10 +492,29 @@ async def _crawl_channels(session_factory, client, limiter, *, api_key, deadline
                     )
 
             now = datetime.now(timezone.utc)
+            values = {"last_checked_at": now}
+            # last_set_at (C14.d L3) = the PUBLICATION date of the newest set
+            # created here (falls back to « now » only when no created video
+            # carries one), else the value initialised from the sets table. An old
+            # video seen for the first time must not make a channel « active ».
+            # Same transaction as last_checked_at, merged into the CURRENT signals
+            # (other keys kept) and NEVER moved backwards.
+            if created_here:
+                new_last_set = newest_published or now
+            else:
+                new_last_set = init_set_at
+            if new_last_set is not None:
+                current = await db.scalar(
+                    select(Channel.signals).where(Channel.id == chan_id)
+                )
+                merged = dict(current) if isinstance(current, dict) else {}
+                existing = _parse_last_set_at(merged)
+                if existing is not None and existing > new_last_set:
+                    new_last_set = existing
+                merged["last_set_at"] = _as_utc(new_last_set).isoformat()
+                values["signals"] = merged
             await db.execute(
-                update(Channel)
-                .where(Channel.id == chan_id)
-                .values(last_checked_at=now)
+                update(Channel).where(Channel.id == chan_id).values(**values)
             )
             await db.commit()
             stats["sets_created"] += created_here
@@ -382,6 +531,53 @@ async def _crawl_channels(session_factory, client, limiter, *, api_key, deadline
         )
 
     return stats
+
+
+async def _load_last_set_fallback(db, candidates):
+    """``{channel_id: publication date of its newest youtube set}`` for the
+    channels whose ``signals`` lack ``last_set_at``, from ONE grouped query on
+    ``sets``.
+
+    Uses ``played_date`` (the video's publication date, a ``Date`` → midnight
+    UTC), never ``created_at``: a back-catalogue backfill creates OLD sets today,
+    which must not make the channel « active ». Sets with a NULL ``played_date``
+    are ignored. A set is attributed by ``channel_external_id`` when it carries
+    one, else by its ``channel`` name (sets created before C14.d L1). Channels
+    with no dated set are absent from the result.
+    """
+    from models import DJSet
+    from sqlalchemy import func, select
+
+    res = await db.execute(
+        select(
+            DJSet.channel_external_id,
+            DJSet.channel,
+            func.max(DJSet.played_date),
+        )
+        .where(DJSet.source == "youtube", DJSet.played_date.isnot(None))
+        .group_by(DJSet.channel_external_id, DJSet.channel)
+    )
+    by_ext: dict = {}
+    by_name: dict = {}
+    for ext, name, last in res:
+        last = _to_utc_datetime(last)
+        if last is None:
+            continue
+        if ext:
+            if ext not in by_ext or last > by_ext[ext]:
+                by_ext[ext] = last
+        elif name:
+            if name not in by_name or last > by_name[name]:
+                by_name[name] = last
+
+    out = {}
+    for row in candidates:
+        if _parse_last_set_at(row.signals) is not None:
+            continue
+        found = [v for v in (by_ext.get(row.external_id), by_name.get(row.name)) if v]
+        if found:
+            out[row.id] = max(found)
+    return out
 
 
 # ── Backfill (L7): one-shot historical catch-up on channel add ────────────────
@@ -663,7 +859,10 @@ async def _backfill_channel(
                 enriched = {**v, "duration_ms": secs * 1000}
                 try:
                     _dj, created = await youtube.upsert_youtube_set(
-                        db, video=enriched, channel_name=chan_name
+                        db,
+                        video=enriched,
+                        channel_name=chan_name,
+                        channel_external_id=external_id,
                     )
                     if created:
                         created_here += 1

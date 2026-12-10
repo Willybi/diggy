@@ -180,6 +180,17 @@ const CARDS = [
     target: 'sources/playlists',
   },
   {
+    id: 'channels-proposals',
+    eyebrow: 'Sources',
+    title: 'Chaînes à valider',
+    group: 'channels',
+    field: 'proposals_pending',
+    unit: 'propositions',
+    context: () => 'liaisons chaîne YouTube ↔ artiste ou organisateur',
+    navLabel: 'Voir les propositions',
+    target: 'sources/channels',
+  },
+  {
     id: 'genres-mappings',
     eyebrow: 'Genres',
     title: 'Mappings non mappés',

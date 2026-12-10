@@ -626,3 +626,391 @@ class TestCrawlChannelsCore:
 
         assert stats["channels"] == 1  # only the single watched, resolved channel
         assert stats["sets_created"] == 1
+
+
+class TestCrawlRecordsChannelExternalId:
+    def test_set_carries_the_crawled_channel_id(self, youtube_task, monkeypatch):
+        """C14.d / L1: the crawled channel's « UC… » id lands on the set."""
+        _install_youtube_client_mocks(
+            monkeypatch,
+            feed_by_channel={"UC_boiler": [_video("VID_LONG", "Peggy Gou live set")]},
+            durations={"VID_LONG": 3600},
+        )
+
+        def _read(session):
+            from models import DJSet
+
+            return [s.channel_external_id for s in session.query(DJSet).all()]
+
+        out = _run_core(
+            lambda s: _seed_channel(s, external_id="UC_boiler"),
+            _read,
+            api_key="KEY",
+            deadline=float("inf"),
+        )
+        assert out["snapshot"] == ["UC_boiler"]
+
+
+# ── C14.d L3: per-tier cadence ────────────────────────────────────────────────
+
+_NOW = datetime.datetime(2026, 12, 10, 1, 30, tzinfo=datetime.timezone.utc)
+
+
+def _days_ago(days):
+    return _NOW - datetime.timedelta(days=days)
+
+
+class TestChannelCadencePure:
+    def test_never_checked_is_always_due(self, youtube_task):
+        assert youtube_task._is_channel_due(_NOW, None, None) is True
+        assert youtube_task._is_channel_due(_NOW, None, _days_ago(1)) is True
+
+    def test_active_channel_is_daily_with_slack(self, youtube_task):
+        last_set = _days_ago(10)  # < 60 d → daily
+        # Stamped ~23h ago by the previous nightly run → due thanks to the slack.
+        assert youtube_task._is_channel_due(
+            _NOW, _NOW - datetime.timedelta(hours=23), last_set
+        ) is True
+        # Below 1 - 0.25 day → not due.
+        assert youtube_task._is_channel_due(
+            _NOW, _NOW - datetime.timedelta(hours=17), last_set
+        ) is False
+
+    def test_warm_channel_every_three_days(self, youtube_task):
+        last_set = _days_ago(100)  # 60-180 d → every 3 days
+        assert youtube_task._is_channel_due(_NOW, _days_ago(1), last_set) is False
+        assert youtube_task._is_channel_due(_NOW, _days_ago(2), last_set) is False
+        # 3 days minus the slack: the run fired ~2.8 days after the stamp.
+        assert youtube_task._is_channel_due(_NOW, _days_ago(2.8), last_set) is True
+
+    def test_cold_channel_every_seven_days(self, youtube_task):
+        last_set = _days_ago(400)  # >= 180 d → every 7 days
+        assert youtube_task._is_channel_due(_NOW, _days_ago(6), last_set) is False
+        assert youtube_task._is_channel_due(_NOW, _days_ago(6.8), last_set) is True
+
+    def test_no_known_set_is_cold(self, youtube_task):
+        assert youtube_task._is_channel_due(_NOW, _days_ago(6), None) is False
+        assert youtube_task._is_channel_due(_NOW, _days_ago(7), None) is True
+
+    def test_naive_datetimes_are_read_as_utc(self, youtube_task):
+        naive = (_NOW - datetime.timedelta(hours=23)).replace(tzinfo=None)
+        assert youtube_task._is_channel_due(_NOW, naive, _days_ago(5)) is True
+
+    def test_malformed_last_set_at_is_ignored(self, youtube_task):
+        assert youtube_task._parse_last_set_at({"last_set_at": "nope"}) is None
+        assert youtube_task._parse_last_set_at(None) is None
+        parsed = youtube_task._parse_last_set_at(
+            {"last_set_at": "2026-12-01T00:00:00+00:00"}
+        )
+        assert parsed == datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+
+
+def _recent(hours):
+    return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+        hours=hours
+    )
+
+
+class TestCrawlCadence:
+    def test_not_due_channel_is_skipped_and_not_stamped(
+        self, youtube_task, monkeypatch
+    ):
+        calls = _install_youtube_client_mocks(
+            monkeypatch,
+            feed_by_channel={
+                "UC_fresh": [_video("VID_F", "Fresh set")],
+                "UC_due": [_video("VID_D", "Due set")],
+            },
+            durations={"VID_F": 3600, "VID_D": 3600},
+        )
+        checked = _recent(2)  # 2h ago: not due on any tier
+
+        def _seed(session):
+            from models import Channel
+
+            session.add(
+                Channel(
+                    platform="youtube",
+                    external_id="UC_fresh",
+                    name="Fresh",
+                    watched=True,
+                    last_checked_at=checked,
+                    signals={"last_set_at": _recent(24).isoformat()},
+                )
+            )
+            _seed_channel(session, external_id="UC_due", name="Due")
+
+        def _read(session):
+            from models import Channel
+
+            fresh = session.query(Channel).filter_by(external_id="UC_fresh").one()
+            return fresh.last_checked_at
+
+        out = _run_core(_seed, _read, api_key="KEY", deadline=float("inf"))
+        stats = out["stats"]
+
+        assert calls["feed"] == ["UC_due"]  # the not-due channel is never read
+        assert stats["channels_total"] == 2
+        assert stats["due_total"] == 1
+        assert stats["skipped_not_due"] == 1
+        assert stats["channels"] == 1
+        assert youtube_task._as_utc(out["snapshot"]) == checked  # untouched
+
+    def _run_stamp(self, monkeypatch, *, published, signals=None):
+        """One channel, one long video published at ``published``; returns
+        (stats, stored signals)."""
+        _install_youtube_client_mocks(
+            monkeypatch,
+            feed_by_channel={
+                "UC_boiler": [_video("VID_LONG", "Long set", published=published)]
+            },
+            durations={"VID_LONG": 3600},
+        )
+
+        def _seed(session):
+            from models import Channel
+
+            session.add(
+                Channel(
+                    platform="youtube",
+                    external_id="UC_boiler",
+                    name="Boiler Room",
+                    watched=True,
+                    signals=signals,
+                )
+            )
+
+        def _read(session):
+            from models import Channel
+
+            return session.query(Channel).one().signals
+
+        out = _run_core(_seed, _read, api_key="KEY", deadline=float("inf"))
+        return out["stats"], out["snapshot"]
+
+    def test_last_set_at_is_the_publication_date(self, youtube_task, monkeypatch):
+        stats, signals = self._run_stamp(
+            monkeypatch, published=_PUB, signals={"auto_watch": True}
+        )
+
+        assert stats["sets_created"] == 1
+        assert signals["auto_watch"] is True  # other keys survive
+        stamped = datetime.datetime.fromisoformat(signals["last_set_at"])
+        assert youtube_task._as_utc(stamped) == _PUB  # not the run time
+
+    def test_old_video_seen_first_time_keeps_channel_cold(
+        self, youtube_task, monkeypatch
+    ):
+        published = _recent(24 * 300)
+        stats, signals = self._run_stamp(monkeypatch, published=published)
+
+        assert stats["sets_created"] == 1
+        stamped = youtube_task._parse_last_set_at(signals)
+        assert stamped == published
+        now = datetime.datetime.now(datetime.timezone.utc)
+        assert (
+            youtube_task._channel_cadence_days(now, stamped)
+            == youtube_task.YOUTUBE_CADENCE_COLD_EVERY
+        )
+        # Next night (checked ~23h ago): a cold channel is NOT due.
+        assert youtube_task._is_channel_due(
+            now, now - datetime.timedelta(hours=23), stamped
+        ) is False
+
+    def test_no_publication_date_falls_back_to_run_time(
+        self, youtube_task, monkeypatch
+    ):
+        before = datetime.datetime.now(datetime.timezone.utc)
+        _stats, signals = self._run_stamp(monkeypatch, published=None)
+
+        assert datetime.datetime.fromisoformat(signals["last_set_at"]) >= before
+
+    def test_stamp_never_moves_last_set_at_backwards(
+        self, youtube_task, monkeypatch
+    ):
+        recent = _recent(24 * 5)
+        stats, signals = self._run_stamp(
+            monkeypatch,
+            published=_recent(24 * 300),  # older than what is stored
+            signals={"last_set_at": recent.isoformat()},
+        )
+
+        assert stats["sets_created"] == 1
+        assert youtube_task._parse_last_set_at(signals) == recent
+
+    def test_no_set_created_leaves_signals_alone(self, youtube_task, monkeypatch):
+        _install_youtube_client_mocks(
+            monkeypatch,
+            feed_by_channel={"UC_x": [_video("VID_SHORT", "Teaser")]},
+            durations={"VID_SHORT": 600},  # below the set gate
+        )
+
+        def _read(session):
+            from models import Channel
+
+            chan = session.query(Channel).one()
+            return {"signals": chan.signals, "checked": chan.last_checked_at}
+
+        out = _run_core(
+            lambda s: _seed_channel(s, external_id="UC_x", name="X"),
+            _read,
+            api_key="KEY",
+            deadline=float("inf"),
+        )
+        assert out["snapshot"]["signals"] is None
+        assert out["snapshot"]["checked"] is not None
+
+    def test_last_set_at_initialised_from_played_date(
+        self, youtube_task, monkeypatch
+    ):
+        _install_youtube_client_mocks(monkeypatch, feed_by_channel={}, durations={})
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        by_id_date = today - datetime.timedelta(days=10)
+        # Checked 2 days ago: the id-matched channel (active → daily) is due and
+        # gets the initialised value written; the name-matched one (warm → every
+        # 3 days) is NOT due, so it stays unwritten.
+        checked = _recent(48)
+
+        def _seed(session):
+            from models import Channel, DJSet
+
+            for ext, name in (("UC_id", "By Id"), ("UC_name", "By Name")):
+                session.add(
+                    Channel(
+                        platform="youtube",
+                        external_id=ext,
+                        name=name,
+                        watched=True,
+                        last_checked_at=checked,
+                    )
+                )
+            session.add_all(
+                [
+                    DJSet(
+                        external_id="V1", source="youtube", title="a",
+                        channel="By Id", channel_external_id="UC_id",
+                        played_date=by_id_date, created_at=_recent(24 * 50),
+                    ),
+                    DJSet(
+                        external_id="V2", source="youtube", title="b",
+                        channel="By Id", channel_external_id="UC_id",
+                        played_date=today - datetime.timedelta(days=300),
+                        created_at=_recent(1),
+                    ),
+                    # An undated set is ignored even though it was created today.
+                    DJSet(
+                        external_id="V0", source="youtube", title="z",
+                        channel="By Name", created_at=_recent(1),
+                    ),
+                    # Legacy set without an id → attributed by channel name.
+                    DJSet(
+                        external_id="V3", source="youtube", title="c",
+                        channel="By Name",
+                        played_date=today - datetime.timedelta(days=100),
+                        created_at=_recent(1),
+                    ),
+                    # A non-youtube set never counts (would make it « active »).
+                    DJSet(
+                        external_id="T1", source="trackid", title="d",
+                        channel="By Name", played_date=today,
+                        created_at=_recent(1),
+                    ),
+                ]
+            )
+
+        def _read(session):
+            from models import Channel
+
+            return {c.external_id: c.signals for c in session.query(Channel).all()}
+
+        out = _run_core(_seed, _read, api_key="KEY", deadline=float("inf"))
+        stats, snap = out["stats"], out["snapshot"]
+
+        assert stats["due_total"] == 1
+        assert stats["skipped_not_due"] == 1
+        written = youtube_task._parse_last_set_at(snap["UC_id"])
+        # played_date (a Date) → midnight UTC.
+        assert written == datetime.datetime(
+            by_id_date.year, by_id_date.month, by_id_date.day,
+            tzinfo=datetime.timezone.utc,
+        )
+        assert snap["UC_name"] is None  # not due → not stamped
+
+    def test_backfilled_old_sets_do_not_make_a_channel_active(
+        self, youtube_task, monkeypatch
+    ):
+        """Old videos created TODAY by a backfill: the tier follows played_date."""
+        _install_youtube_client_mocks(monkeypatch, feed_by_channel={}, durations={})
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+
+        def _seed(session):
+            from models import Channel, DJSet
+
+            session.add(
+                Channel(
+                    platform="youtube",
+                    external_id="UC_back",
+                    name="Backfilled",
+                    watched=True,
+                    last_checked_at=_recent(23),  # due only if « active »
+                )
+            )
+            session.add(
+                DJSet(
+                    external_id="V", source="youtube", title="t",
+                    channel="Backfilled", channel_external_id="UC_back",
+                    played_date=today - datetime.timedelta(days=400),
+                    created_at=_recent(1),
+                )
+            )
+
+        def _read(session):
+            from models import Channel
+
+            return session.query(Channel).one().signals
+
+        out = _run_core(_seed, _read, api_key="KEY", deadline=float("inf"))
+
+        assert out["stats"]["due_total"] == 0
+        assert out["stats"]["skipped_not_due"] == 1
+        assert out["snapshot"] is None  # not due → nothing written
+
+    def test_init_by_name_makes_a_legacy_channel_active(
+        self, youtube_task, monkeypatch
+    ):
+        _install_youtube_client_mocks(monkeypatch, feed_by_channel={}, durations={})
+        played = datetime.datetime.now(datetime.timezone.utc).date() - (
+            datetime.timedelta(days=5)
+        )
+
+        def _seed(session):
+            from models import Channel, DJSet
+
+            session.add(
+                Channel(
+                    platform="youtube",
+                    external_id="UC_legacy",
+                    name="Legacy",
+                    watched=True,
+                    last_checked_at=_recent(23),  # due only if « active »
+                )
+            )
+            session.add(
+                DJSet(
+                    external_id="V", source="youtube", title="t",
+                    channel="Legacy", played_date=played,
+                    created_at=_recent(24 * 200),
+                )
+            )
+
+        def _read(session):
+            from models import Channel
+
+            return session.query(Channel).one().signals
+
+        out = _run_core(_seed, _read, api_key="KEY", deadline=float("inf"))
+
+        assert out["stats"]["due_total"] == 1
+        written = youtube_task._parse_last_set_at(out["snapshot"])
+        assert written.date() == played
+

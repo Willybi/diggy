@@ -454,6 +454,7 @@ async def get_backlog_counters(db: AsyncSession, redis) -> dict:
         ArtistFlag,
         CatalogArtist,
         CatalogEntry,
+        ChannelLinkProposal,
         GenreMapping,
         PlaylistCandidate,
         SetArtist,
@@ -564,6 +565,15 @@ async def get_backlog_counters(db: AsyncSession, redis) -> dict:
         )
     ).scalar_one()
 
+    # Channel link proposals awaiting an admin decision (C14.d).
+    channel_proposals_pending = (
+        await db.execute(
+            select(func.count(ChannelLinkProposal.id)).where(
+                ChannelLinkProposal.state == "pending"
+            )
+        )
+    ).scalar_one()
+
     # DLQ is a Redis LIST → LLEN. Fail-open like every other Redis read.
     try:
         dlq = await redis.llen(DLQ_KEY)
@@ -590,6 +600,7 @@ async def get_backlog_counters(db: AsyncSession, redis) -> dict:
         "catalog": {"bpm_missing": bpm_missing},
         "crawl": {"playlists_due": playlists_due, "dlq": dlq},
         "playlists": {"candidates_pending": playlist_candidates_pending},
+        "channels": {"proposals_pending": channel_proposals_pending},
     }
 
 

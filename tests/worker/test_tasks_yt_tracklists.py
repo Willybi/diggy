@@ -779,3 +779,39 @@ class TestCore:
         assert snap[1]["checked"] is None
         assert SECRET not in caplog.text
         assert all(r.exc_info is None for r in caplog.records)
+
+
+class TestChannelExternalId:
+    """C14.d / L1: the snippet's channel id is recorded, without extra calls."""
+
+    @staticmethod
+    def _read(session):
+        from models import DJSet
+
+        return {
+            s.id: s.channel_external_id
+            for s in session.query(DJSet).order_by(DJSet.id)
+        }
+
+    def test_filled_from_snippet_when_missing(self, task_mod, monkeypatch):
+        calls = _install_client(monkeypatch, snippets={"VID1": "no list here"})
+        _stats, snap = _run_core(lambda s: _add_set(s, 1), self._read)
+        assert snap[1] == "UC"  # the mocked snippet's channel_id
+        assert len(calls["snippets"]) == 1  # no extra API call
+
+    def test_existing_value_not_overwritten(self, task_mod, monkeypatch):
+        from models import DJSet
+
+        _install_client(monkeypatch, snippets={"VID1": "no list here"})
+
+        def seed(s):
+            _add_set(s, 1)
+            s.get(DJSet, 1).channel_external_id = "UCkeep"
+
+        _stats, snap = _run_core(seed, self._read)
+        assert snap[1] == "UCkeep"
+
+    def test_unavailable_video_leaves_it_null(self, task_mod, monkeypatch):
+        _install_client(monkeypatch, snippets={})
+        _stats, snap = _run_core(lambda s: _add_set(s, 1), self._read)
+        assert snap[1] is None

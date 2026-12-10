@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 
-// D13-L3 : l'Aperçu devient une boîte de réception — 5 cartes « À revoir » (renvois
+// D13-L3 : l'Aperçu devient une boîte de réception — 6 cartes « À revoir » (C14.d +1) (renvois
 // seuls, AUCUN job) + une section « Santé » alimentée par son propre fetch de
 // /api/admin/monitoring. Ce fichier remplace LÉGITIMEMENT l'ancien test 12 cartes /
 // jobs POST : ces cartes et runJob ont été retirés par la consigne.
@@ -10,7 +10,7 @@ vi.mock('../../utils/api.js', () => ({ default: apiMock }))
 
 import AdminOverview from '../../components/admin/AdminOverview.vue'
 
-// 3 files en attente (sets 158 · playlists 12 · mappings 4), 2 à jour (flags, DLQ).
+// 3 files en attente (sets 158 · playlists 12 · mappings 4), 3 à jour (flags, chaînes, DLQ).
 function backlogFixture() {
   return {
     captured_at: '2026-08-06T11:30:00Z',
@@ -23,6 +23,7 @@ function backlogFixture() {
     catalog: { bpm_missing: 1234 },
     crawl: { playlists_due: 56, dlq: 0 },
     playlists: { candidates_pending: 12 },
+    channels: { proposals_pending: 0 },
   }
 }
 
@@ -86,14 +87,15 @@ describe('AdminOverview', () => {
     apiMock.post.mockReset()
   })
 
-  it('renders only the 5 « À revoir » cards, no auto-draining backlog', async () => {
+  it('renders only the 6 « À revoir » cards, no auto-draining backlog', async () => {
     const wrapper = await mountOverview()
-    expect(wrapper.findAll('.oc-card')).toHaveLength(5)
+    expect(wrapper.findAll('.oc-card')).toHaveLength(6)
     const text = wrapper.text()
     for (const title of [
       'Flags en attente',
       'Set-flags en attente',
       'Playlists candidates',
+      'Chaînes à valider',
       'Mappings non mappés',
       "File d'échec (DLQ)",
     ]) {
@@ -113,7 +115,7 @@ describe('AdminOverview', () => {
   it('splits cards by their own counter and writes the synthesis line', async () => {
     const wrapper = await mountOverview()
     expect(wrapper.findAll('.oc-card--backlog')).toHaveLength(3)
-    expect(wrapper.findAll('.oc-card--ok')).toHaveLength(2)
+    expect(wrapper.findAll('.oc-card--ok')).toHaveLength(3)
     expect(norm(cardByTitle(wrapper, 'Playlists candidates').find('.oc-value').text())).toBe('12')
     // 158 + 12 + 4 = 174 éléments dans 3 files.
     expect(wrapper.find('.oc-summary-line').text()).toBe('174 éléments à revoir dans 3 files.')
@@ -136,7 +138,7 @@ describe('AdminOverview', () => {
     clean.genres.mappings_unmapped = 0
     clean.playlists.candidates_pending = 0
     const wrapper = await mountOverview({ backlog: clean })
-    expect(wrapper.findAll('.oc-card--ok')).toHaveLength(5)
+    expect(wrapper.findAll('.oc-card--ok')).toHaveLength(6)
     expect(wrapper.find('.oc-summary-line').text()).toBe('Rien à revoir.')
   })
 
@@ -144,12 +146,25 @@ describe('AdminOverview', () => {
     ['Flags en attente', 'artists/flags'],
     ['Set-flags en attente', 'sets'],
     ['Playlists candidates', 'sources/playlists'],
+    ['Chaînes à valider', 'sources/channels'],
     ['Mappings non mappés', 'genres'],
     ["File d'échec (DLQ)", 'system/dlq'],
   ])('card « %s » navigates to %s', async (title, target) => {
     const wrapper = await mountOverview()
     await cardByTitle(wrapper, title).find('button').trigger('click')
     expect(wrapper.emitted('navigate').at(-1)).toEqual([target])
+  })
+
+  it('counts the channel proposals awaiting a decision (C14.d)', async () => {
+    const backlog = backlogFixture()
+    backlog.channels.proposals_pending = 9
+    const wrapper = await mountOverview({ backlog })
+    const card = cardByTitle(wrapper, 'Chaînes à valider')
+    expect(card.classes()).toContain('oc-card--backlog')
+    expect(norm(card.find('.oc-value').text())).toBe('9')
+    expect(card.find('.oc-unit').text()).toBe('propositions')
+    // 158 + 12 + 9 + 4 = 183 éléments dans 4 files.
+    expect(wrapper.find('.oc-summary-line').text()).toBe('183 éléments à revoir dans 4 files.')
   })
 
   it('renders the unknown regime for a null DLQ (Redis down), excluded from the count', async () => {
@@ -282,7 +297,7 @@ describe('AdminOverview', () => {
     const wrapper = await mountOverview({}, new Error('boom'))
     expect(wrapper.find('.oh-unavailable').exists()).toBe(true)
     expect(wrapper.find('.oh-nominal').exists()).toBe(false)
-    expect(wrapper.findAll('.oc-card')).toHaveLength(5)
+    expect(wrapper.findAll('.oc-card')).toHaveLength(6)
     expect(wrapper.find('.oc-summary-line').text()).toBe('174 éléments à revoir dans 3 files.')
     // Réessayer relance le seul fetch santé.
     apiMock.get.mockResolvedValue({ data: monitoringFixture() })
@@ -309,9 +324,9 @@ describe('AdminOverview', () => {
     expect(apiMock.get).toHaveBeenCalledTimes(2)
   })
 
-  it('shows 5 skeleton cards on first load (no backlog yet)', async () => {
+  it('shows 6 skeleton cards on first load (no backlog yet)', async () => {
     const wrapper = await mountOverview({ backlog: null, loading: true })
-    expect(wrapper.findAll('.oc-card--skel')).toHaveLength(5)
+    expect(wrapper.findAll('.oc-card--skel')).toHaveLength(6)
     expect(wrapper.find('.oc-value').exists()).toBe(false)
   })
 })

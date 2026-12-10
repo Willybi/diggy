@@ -820,6 +820,36 @@ class TestChannelOverride:
         assert r.status_code == 200
         assert r.json()["watched"] is False
 
+    async def test_toggle_watched_sets_watch_manual(self, admin_client, db):
+        # C14.d: an admin toggle of `watched` freezes the row against the nightly
+        # tier-driven watch sync; the existing signals are preserved.
+        c = await _channel(db, "Frozen", external_id="UCfz", watched=False)
+        c.signals = {"method": "wikidata_deezer", "auto_managed": True}
+        await db.commit()
+
+        r = await admin_client.patch(
+            f"/api/admin/channels/{c.id}", json={"watched": True}
+        )
+        assert r.status_code == 200
+        await db.refresh(c)
+        assert c.watched is True
+        assert c.signals["watch_manual"] is True
+        assert c.signals["auto_managed"] is True
+        assert c.signals["method"] == "wikidata_deezer"
+
+    async def test_non_watched_change_does_not_set_watch_manual(
+        self, admin_client, db
+    ):
+        c = await _channel(db, "Typed2", external_id="UCty2")
+        await db.commit()
+
+        r = await admin_client.patch(
+            f"/api/admin/channels/{c.id}", json={"excluded": True}
+        )
+        assert r.status_code == 200
+        await db.refresh(c)
+        assert not (c.signals or {}).get("watch_manual")
+
     async def test_toggle_excluded_leaves_watched(self, admin_client, db):
         c = await _channel(db, "Excl", external_id="UCe", watched=True)
         await db.commit()

@@ -29,6 +29,10 @@ from schemas import (
     ChannelCreateIn,
     ChannelListOut,
     ChannelOut,
+    ChannelProposalAcceptIn,
+    ChannelProposalAcceptOut,
+    ChannelProposalListOut,
+    ChannelProposalOut,
     ChannelSearchListOut,
     ChannelUpdateIn,
     CohortItemOut,
@@ -67,6 +71,7 @@ from schemas import (
 from services import (
     artist_service,
     catalog_service,
+    channel_proposal_service,
     channel_service,
     cohort_service,
     genre_service,
@@ -973,6 +978,109 @@ async def defer_artist_candidate(
         raise HTTPException(404, str(e))
 
     await _audit(db, admin, "channel_artist_defer", "artist", artist_id, {})
+    await db.commit()
+    return item
+
+
+# ---------- Channel link proposals (C14.d) ----------
+# Literal /channels/proposals... routes declared BEFORE /channels/{channel_id}.
+
+
+@router.get("/channels/proposals", response_model=ChannelProposalListOut)
+async def list_channel_proposals(
+    state: Literal["pending", "accepted", "rejected"] = "pending",
+    decision: Literal["auto", "review"] | None = None,
+    subject_kind: Literal["artist", "organizer"] | None = None,
+    page: int = Query(1, ge=1),
+    limit: int = Query(50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    """Channel ↔ artist/organizer link proposals queued by the nightly autolink
+    task (artists by cohort tier, organizers last, newest first). Thin router."""
+    return await channel_proposal_service.list_proposals(
+        db,
+        state=state,
+        decision=decision,
+        subject_kind=subject_kind,
+        page=page,
+        limit=limit,
+    )
+
+
+@router.post(
+    "/channels/proposals/{proposal_id}/accept",
+    response_model=ChannelProposalAcceptOut,
+)
+async def accept_channel_proposal(
+    proposal_id: int,
+    body: ChannelProposalAcceptIn,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Accept a proposal: the channel row is created / attached / swapped.
+
+    ``watched`` null = default rule (tier 1 artist, organizer → watched). 404 on an
+    unknown id, 400 on a decided proposal or a conflicting channel (excluded, or
+    linked to another artist). The service resolves, the router audits + commits,
+    THEN dispatches the historical backfill best-effort (like POST /channels)."""
+    try:
+        result = await channel_proposal_service.accept(
+            db, proposal_id, watched=body.watched
+        )
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    await _audit(
+        db,
+        admin,
+        "channel_proposal_accept",
+        "channel_proposal",
+        proposal_id,
+        {"channel_id": result["channel"]["id"], "watched": body.watched},
+    )
+    await db.commit()
+
+    channel_id = result["dispatch_backfill_channel_id"]
+    if channel_id is not None:
+        try:
+            celery.send_task(
+                "workers.tasks.backfill_youtube_channel", args=[channel_id]
+            )
+            await channel_proposal_service.mark_backfill_dispatched(db, channel_id)
+            await db.commit()
+        except Exception:
+            logger.warning(
+                "accept_channel_proposal: backfill dispatch failed for channel %s "
+                "(best-effort)",
+                channel_id,
+                exc_info=True,
+            )
+    return {"proposal": result["proposal"], "channel": result["channel"]}
+
+
+@router.post(
+    "/channels/proposals/{proposal_id}/reject", response_model=ChannelProposalOut
+)
+async def reject_channel_proposal(
+    proposal_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Reject a pending proposal (never re-proposed). 404 on an unknown id, 400 on
+    a decided one."""
+    try:
+        item = await channel_proposal_service.reject(db, proposal_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    await _audit(
+        db, admin, "channel_proposal_reject", "channel_proposal", proposal_id, {}
+    )
     await db.commit()
     return item
 

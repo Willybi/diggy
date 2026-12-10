@@ -583,3 +583,37 @@ class TestUpsertYoutubeSet:
                 assert total.scalar() == 2
 
         _async_run(scenario)
+
+
+class TestUpsertChannelExternalId:
+    """C14.d / L1: the hosting channel id is recorded, never cleared by None."""
+
+    def test_written_when_given_and_kept_on_none(self):
+        async def scenario(factory):
+            vid = _video("VIDC", "Some Live Set", _PUB)
+            async with factory() as db:
+                dj, _ = await upsert_youtube_set(
+                    db, video=vid, channel_name="Chan", channel_external_id="UCchan"
+                )
+                await db.commit()
+                assert dj.channel_external_id == "UCchan"
+            async with factory() as db:
+                dj, created = await upsert_youtube_set(
+                    db, video=vid, channel_name="Chan"
+                )
+                await db.commit()
+                assert created is False
+                assert dj.channel_external_id == "UCchan"
+
+        _async_run(scenario)
+
+    def test_absent_stays_null(self):
+        async def scenario(factory):
+            async with factory() as db:
+                dj, _ = await upsert_youtube_set(
+                    db, video=_video("VIDN", "Some Live Set", _PUB), channel_name="C"
+                )
+                await db.commit()
+                assert dj.channel_external_id is None
+
+        _async_run(scenario)

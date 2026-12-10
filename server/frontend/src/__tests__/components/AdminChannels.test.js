@@ -249,6 +249,70 @@ describe('AdminChannels', () => {
     expect(wrapper.text()).not.toContain('Boiler Room')
   })
 
+  it('labels a linked but unwatched channel « Liée, non surveillée » (C14.d)', async () => {
+    primeGet({
+      channels: [
+        channelItem({ id: 1, name: 'Watched', watched: true }),
+        channelItem({ id: 2, name: 'Linked', watched: false, excluded: false }),
+        channelItem({ id: 3, name: 'Excluded', watched: false, excluded: true }),
+      ],
+      total: 3,
+    })
+    const wrapper = mountChannels()
+    await flushPromises()
+    const region = regionByTitle(wrapper, 'Chaînes surveillées')
+    const pill = (name) =>
+      region
+        .findAll('tbody tr')
+        .find((r) => r.text().includes(name))
+        .find('td[data-label="Surveillée"] .at-pill')
+        .text()
+    expect(pill('Watched')).toBe('Oui')
+    expect(pill('Linked')).toBe('Liée, non surveillée')
+    expect(pill('Excluded')).toBe('Non')
+  })
+
+  it('mounts the « À valider » proposals block and refreshes the lists after a decision', async () => {
+    primeGet()
+    apiMock.post.mockResolvedValue({ data: {} })
+    const proposal = {
+      id: 5,
+      subject_kind: 'artist',
+      subject_key: 'artist:42',
+      artist_id: 42,
+      artist_name: 'Peggy Gou',
+      tier: 1,
+      proposal_kind: 'link',
+      proposed_external_id: 'UCpeggy',
+      proposed_name: 'Peggy Gou',
+      decision: 'review',
+      reason: 'official',
+      sources: {},
+    }
+    const base = apiMock.get.getMockImplementation()
+    apiMock.get.mockImplementation((url, cfg) =>
+      url === '/api/admin/channels/proposals'
+        ? Promise.resolve({ data: { total: 1, items: [proposal] } })
+        : base(url, cfg),
+    )
+    const wrapper = mountChannels()
+    await flushPromises()
+    const region = regionByTitle(wrapper, 'À valider')
+    expect(region.text()).toContain('Peggy Gou')
+    const channelsCalls = () =>
+      apiMock.get.mock.calls.filter(([u]) => u === '/api/admin/channels').length
+    const before = channelsCalls()
+    await region
+      .findAll('button')
+      .find((b) => b.text() === 'Accepter')
+      .trigger('click')
+    await flushPromises()
+    expect(apiMock.post).toHaveBeenCalledWith('/api/admin/channels/proposals/5/accept', {
+      watched: null,
+    })
+    expect(channelsCalls()).toBe(before + 1)
+  })
+
   it('links a watched row to its YouTube channel (new tab, right href)', async () => {
     const wrapper = mountChannels()
     await flushPromises()
@@ -760,7 +824,7 @@ describe('AdminChannels', () => {
     expect(region.find('.at-pager').exists()).toBe(false)
   })
 
-  it('orders the sections: to review (candidates) → manage (add, watched) → set aside', async () => {
+  it('orders the sections: to review (proposals, candidates) → manage (add, watched) → set aside', async () => {
     const wrapper = mountChannels()
     await flushPromises()
 
@@ -773,6 +837,7 @@ describe('AdminChannels', () => {
           .trim(),
       )
     expect(order).toEqual([
+      'À valider',
       'Candidats',
       'Candidats artistes',
       'Ajouter une chaîne',

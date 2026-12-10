@@ -66,6 +66,8 @@ const ICONS = {
   // Lien externe (↗) : flèche sortante vers le haut-droit (tracé cohérent avec
   // le lien ↗ de BeatportBar).
   external: [{ t: 'path', a: { d: 'M7 17 17 7M9 7h8v8' } }],
+  // Flèche droite : remplacement « actuelle → proposée » (C14.d).
+  'arrow-right': [{ t: 'path', a: { d: 'M5 12h14M13 6l6 6-6 6' } }],
   trash: [
     { t: 'path', a: { d: 'M3 6h18' } },
     {

@@ -521,7 +521,11 @@ async def _fetch_tracklists(
                 if refusal and refusal.startswith("5"):
                     stats["errors"] += 1
             tracklist = youtube_tracklist_of(snippet["description"], comments or [])
-            results.append((row, tracklist))
+            # C14.d: carry the hosting channel id (already in the snippet, no
+            # extra call) so _write_batch records it in the same transaction.
+            results.append(
+                ({**row, "channel_id": snippet.get("channel_id")}, tracklist)
+            )
 
         await _write_batch(session_factory, results, now, stats)
         if quota_stop:
@@ -595,6 +599,9 @@ async def _write_batch(session_factory, results, now, stats):
                 continue  # deleted mid-run (concurrent merge) — nothing to stamp
             stats["checked"] += 1
             dj_set.tracklist_checked_at = now
+            channel_id = row.get("channel_id")
+            if channel_id and not dj_set.channel_external_id:
+                dj_set.channel_external_id = channel_id
             if tracklist is None:
                 continue
             stats["with_tracklist"] += 1

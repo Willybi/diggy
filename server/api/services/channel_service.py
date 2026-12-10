@@ -789,8 +789,11 @@ async def set_override(db: AsyncSession, channel_id: int, *, changes: dict) -> d
     from ``body.model_dump(exclude_unset=True)``). ``watched``/``excluded`` are
     applied only when present AND non-null (boolean toggles); ``channel_type`` /
     ``artist_id`` are applied whenever their key is present (an explicit None
-    clears the value). Raises LookupError if the channel does not exist. Flushes
-    but does NOT commit (the router audits + commits). Returns the item dict.
+    clears the value). An admin toggle of ``watched`` also stamps
+    ``signals.watch_manual = True``, which freezes the row against the nightly
+    tier-driven watch sync of ``autolink_official_channels`` (C14.d). Raises
+    LookupError if the channel does not exist. Flushes but does NOT commit (the
+    router audits + commits). Returns the item dict.
     """
     row = (
         await db.execute(select(Channel).where(Channel.id == channel_id))
@@ -800,6 +803,8 @@ async def set_override(db: AsyncSession, channel_id: int, *, changes: dict) -> d
 
     if changes.get("watched") is not None:
         row.watched = changes["watched"]
+        # JSON column is not mutation-tracked → assign a NEW dict.
+        row.signals = {**(row.signals or {}), "watch_manual": True}
     if changes.get("excluded") is not None:
         row.excluded = changes["excluded"]
     if "channel_type" in changes:
