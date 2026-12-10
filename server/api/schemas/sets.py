@@ -117,6 +117,8 @@ class DJSetDetailOut(DJSetOut):
     artists: list[SetArtistDetailOut] = []
     tracklist: list[SetTrackDetailOut] = []
     top_genres: list[TopGenreOut] = []
+    # C14.c: NULL = TrackID/historical tracklist, 'community' = YouTube one.
+    tracklist_source: Optional[str] = None
 
 
 class SimilarSetOut(BaseModel):

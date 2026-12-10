@@ -35,6 +35,10 @@ from workers.tasks.sets import (
 )
 from workers.tasks.trends import compute_trends
 from workers.tasks.youtube import backfill_youtube_channel, crawl_youtube_channels
+from workers.tasks.yt_tracklists import (
+    fetch_youtube_tracklists,
+    match_community_tracklists,
+)
 
 __all__ = [
     "crawl_radar",
@@ -65,6 +69,8 @@ __all__ = [
     "precompute_recommendations",
     "crawl_youtube_channels",
     "backfill_youtube_channel",
+    "fetch_youtube_tracklists",
+    "match_community_tracklists",
     "discover_playlists",
     "ingest_beatport_charts",
 ]

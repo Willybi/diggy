@@ -106,11 +106,19 @@
       <!-- 2. Tracklist (S8-S9) -->
       <section class="tracklist">
         <header class="sec-head">
-          <h2 class="sec-title">Tracklist</h2>
+          <div class="sec-head-main">
+            <h2 class="sec-title">Tracklist</h2>
+            <span
+              v-if="isCommunityTracklist"
+              class="sec-source-chip"
+              :title="COMMUNITY_TRACKLIST_HINT"
+              >Tracklist communautaire</span
+            >
+          </div>
           <span v-if="hasTracklist" class="sec-count">
             {{ djSet.total_tracks }} {{ pl(djSet.total_tracks, 'track', 'tracks') }} ·
             {{ djSet.identified_tracks }}
-            {{ pl(djSet.identified_tracks, 'identifiée', 'identifiées') }}
+            {{ countLabel }}
           </span>
         </header>
         <div v-if="!hasTracklist" class="tracklist-empty">
@@ -294,6 +302,20 @@ const sourceLinks = computed(() => {
 
 // A YouTube set is metadata-only until a tracklist exists: 0 tracks is "unknown", not a count.
 const hasTracklist = computed(() => (djSet.value?.tracklist?.length ?? 0) > 0)
+
+// C14.c: a community tracklist is read from the YouTube description/comments, not TrackID.
+// Its lines are "recognised" (Deezer/Beatport confirmed), not "identified" by TrackID.
+const COMMUNITY_TRACKLIST_HINT =
+  "Relevée dans la description ou les commentaires YouTube. Les morceaux non reconnus restent affichés tels qu'écrits."
+const isCommunityTracklist = computed(
+  () => hasTracklist.value && djSet.value?.tracklist_source === 'community',
+)
+const countLabel = computed(() => {
+  const n = djSet.value?.identified_tracks
+  return isCommunityTracklist.value
+    ? pl(n, 'reconnue', 'reconnues')
+    : pl(n, 'identifiée', 'identifiées')
+})
 
 // First link one can actually listen on; sourceLinks follows the API order (YouTube first).
 const LISTENABLE_PLATFORMS = ['youtube', 'soundcloud', 'mixcloud']
@@ -699,6 +721,24 @@ onMounted(() => {
   margin: 0;
   font: 600 var(--fs-md)/1.2 var(--font-ui);
   color: var(--ink);
+}
+.sec-head-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+/* Tracklist provenance (C14.c) — same muted chip as the TrackID styles */
+.sec-source-chip {
+  padding: var(--space-05) var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  font: 500 var(--fs-xs)/1 var(--font-ui);
+  color: var(--ink-2);
+  white-space: nowrap;
+  cursor: help;
 }
 .sec-count {
   font: 500 var(--fs-xs)/1 var(--font-mono);

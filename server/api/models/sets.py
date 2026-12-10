@@ -93,6 +93,12 @@ class DJSet(Base):
     # unsure — invariant #4).
     event_date = Column(Date, nullable=True)
     channel_canonical = Column(String(255), nullable=True)
+    # C14.c community tracklists. tracklist_source: NULL = TrackID/historical
+    # tracklist, 'community' = lines read from the YouTube description/comments
+    # (plain String, no SA enum). tracklist_checked_at = last YouTube read of the
+    # description + comments.
+    tracklist_source = Column(String(20), nullable=True)
+    tracklist_checked_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("external_id", "source", name="uq_set_external_source"),
@@ -158,6 +164,9 @@ class SetTrack(Base):
     # mass hydration doesn't have to re-fetch it later.
     label = Column(String(255), nullable=True)
     end_time_ms = Column(Integer, nullable=True)
+    # C14.c: last attempt at linking a community (text-only) line to a catalog
+    # row — keeps the nightly linker from re-searching the same line every run.
+    match_attempted_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("set_id", "position", name="uq_set_track_position"),

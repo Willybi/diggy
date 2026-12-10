@@ -1741,3 +1741,93 @@ class TestPartEventDateHardRule:
 
         assert len(group_results) == 1
         assert group_results[0].confidence >= FLAG_CONFIDENCE_THRESHOLD
+
+
+# ---------------------------------------------------------------------------
+# TestMaterializeParentCommunity (C14.c — "TrackID wins")
+# ---------------------------------------------------------------------------
+
+
+class TestMaterializeParentCommunity:
+    async def _community_set(self, db, title):
+        s = await _make_set(db, title, source="youtube")
+        s.tracklist_source = "community"
+        await db.flush()
+        return s
+
+    async def _parent_tracks(self, db, parent_id):
+        return (
+            await db.execute(
+                select(SetTrack)
+                .where(SetTrack.set_id == parent_id)
+                .order_by(SetTrack.position)
+            )
+        ).scalars().all()
+
+    async def test_trackid_wins_over_community(self, db):
+        tid = await _make_set(db, "Set TrackID")
+        com = await self._community_set(db, "Set YouTube")
+        await _add_tracks(db, tid.id, [(10, 0, "T1", "A"), (20, 60000, "T2", "A")])
+        await _add_tracks(db, com.id, [(None, 0, "C1", "B"), (None, 60000, "C2", "B"),
+                                       (None, 120000, "C3", "B")])
+
+        parent_id, _ = await find_or_create_virtual_parent(db, tid.id, com.id, None, None)
+        count = await materialize_parent(db, parent_id)
+
+        assert count == 2
+        tracks = await self._parent_tracks(db, parent_id)
+        assert [t.raw_title for t in tracks] == ["T1", "T2"]
+        parent = await db.get(DJSet, parent_id)
+        assert parent.tracklist_source is None
+
+    async def test_community_only_children_are_merged(self, db):
+        a = await self._community_set(db, "YT A")
+        b = await self._community_set(db, "YT B")
+        await _add_tracks(db, a.id, [(None, 0, "C1", "B"), (None, 60000, "C2", "B")])
+        await _add_tracks(db, b.id, [(None, 0, "C1", "B")])
+
+        parent_id, _ = await find_or_create_virtual_parent(db, a.id, b.id, None, None)
+        count = await materialize_parent(db, parent_id)
+
+        assert count >= 2
+        tracks = await self._parent_tracks(db, parent_id)
+        assert {"C1", "C2"} <= {t.raw_title for t in tracks}
+        parent = await db.get(DJSet, parent_id)
+        assert parent.tracklist_source == "community"
+
+    async def test_empty_trackid_child_lets_community_merge(self, db):
+        tid = await _make_set(db, "Set TrackID vide")
+        com = await self._community_set(db, "Set YouTube")
+        await _add_tracks(db, com.id, [(None, 0, "C1", "B"), (None, 60000, "C2", "B")])
+
+        parent_id, _ = await find_or_create_virtual_parent(db, tid.id, com.id, None, None)
+        count = await materialize_parent(db, parent_id)
+
+        assert count == 2
+        tracks = await self._parent_tracks(db, parent_id)
+        assert [t.raw_title for t in tracks] == ["C1", "C2"]
+        parent = await db.get(DJSet, parent_id)
+        assert parent.tracklist_source == "community"
+
+    async def test_parent_reset_to_null_when_trackid_child_gains_tracks(self, db):
+        tid = await _make_set(db, "Set TrackID")
+        com = await self._community_set(db, "Set YouTube")
+        await _add_tracks(db, com.id, [(None, 0, "C1", "B")])
+        parent_id, _ = await find_or_create_virtual_parent(db, tid.id, com.id, None, None)
+        await materialize_parent(db, parent_id)
+        parent = await db.get(DJSet, parent_id)
+        assert parent.tracklist_source == "community"
+
+        await _add_tracks(db, tid.id, [(10, 0, "T1", "A")])
+        assert await materialize_parent(db, parent_id) == 1
+        assert parent.tracklist_source is None
+
+    async def test_trackid_only_parent_stays_null(self, db):
+        a = await _make_set(db, "Set A")
+        b = await _make_set(db, "Set B")
+        await _add_tracks(db, a.id, [(10, 0, "T1", "A")])
+        await _add_tracks(db, b.id, [(10, 0, "T1", "A")])
+        parent_id, _ = await find_or_create_virtual_parent(db, a.id, b.id, None, None)
+        assert await materialize_parent(db, parent_id) == 1
+        parent = await db.get(DJSet, parent_id)
+        assert parent.tracklist_source is None

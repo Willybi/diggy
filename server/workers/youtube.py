@@ -11,6 +11,9 @@ Network cores + pure helpers:
 - :func:`parse_channel_feed` (PURE) — parse a channel Atom feed into video dicts.
 - :func:`fetch_channel_feed` — GET the ``videos.xml`` Atom feed + parse.
 - :func:`fetch_video_durations` — YouTube Data API ``videos.list`` → seconds map.
+- :func:`fetch_video_snippets` / :func:`fetch_comment_threads` — description and
+  top comments of a video, read by the C14.c tracklist task. A key-level refusal
+  (quota, invalid key) raises :class:`YouTubeQuotaError`, which stops the run.
 - :func:`uploads_playlist_id` (PURE) — a « UC… » channel id → its « UU… » uploads
   playlist id (no network — a documented YouTube invariant).
 - :func:`fetch_channel_uploads` — page the uploads playlist (``playlistItems.list``)
@@ -112,6 +115,48 @@ class YouTubeHTTPError(Exception):
         self.status_code = status_code
         self.context = context
         super().__init__(f"YouTube returned {status_code} on {context}")
+
+
+class YouTubeQuotaError(YouTubeHTTPError):
+    """The Data API refused the KEY itself (quota exhausted, key invalid…).
+
+    Unlike a per-video refusal (comments disabled, private video), this stops a
+    whole run: every following call would fail the same way and burn nothing but
+    time. The 10 000 daily units are shared by every YouTube task. The message
+    carries the status, the API reason and the endpoint name — never the URL nor
+    the query parameters (they hold the key).
+    """
+
+    def __init__(self, status_code: int, reason: str, context: str):
+        self.reason = reason
+        super().__init__(status_code, f"{context} ({reason})")
+
+
+# Data-API error reasons that mean "the key cannot be used any more today" —
+# raised as YouTubeQuotaError whatever the status (keyInvalid comes as a 400).
+_QUOTA_STOP_REASONS = frozenset({"quotaExceeded", "dailyLimitExceeded", "keyInvalid"})
+# Statuses that stop the run whatever the reason (auth refused / rate limited).
+_QUOTA_STOP_STATUSES = frozenset({401, 429})
+
+
+def _error_reason(resp) -> str:
+    """First ``error.errors[].reason`` of a Data-API error body, ``""`` if absent."""
+    try:
+        return resp.json()["error"]["errors"][0]["reason"] or ""
+    except Exception:
+        return ""
+
+
+def _raise_if_quota_stop(resp, context: str) -> str:
+    """Raise :class:`YouTubeQuotaError` on a key-level refusal, else return the reason.
+
+    Never calls ``raise_for_status()``: httpx would put the request URL — and so
+    the key — in the exception message.
+    """
+    reason = _error_reason(resp)
+    if resp.status_code in _QUOTA_STOP_STATUSES or reason in _QUOTA_STOP_REASONS:
+        raise YouTubeQuotaError(resp.status_code, reason or "unknown", context)
+    return reason
 
 
 # ── Pure helpers ─────────────────────────────────────────────────────────────
@@ -288,6 +333,85 @@ async def fetch_video_durations(
             if vid and secs is not None:
                 out[vid] = secs
     return out
+
+
+async def fetch_video_snippets(
+    client: httpx.AsyncClient, video_ids, api_key: str
+) -> dict[str, dict]:
+    """Return ``{video_id: {published_at, channel_id, description}}`` (C14.c).
+
+    Data API ``videos.list`` ``part=snippet``, ≤50 ids per call (1 quota unit per
+    call). A video missing from the response (deleted, private) is simply absent
+    from the dict. A key-level refusal raises :class:`YouTubeQuotaError`; any
+    other non-200 raises :class:`YouTubeHTTPError` (the batch is not read, stamps
+    nothing). A falsy ``api_key`` degrades to ``{}`` with a warning.
+    """
+    if not api_key:
+        logger.warning(
+            "fetch_video_snippets: no YouTube Data API key — skipping snippets"
+        )
+        return {}
+    ids = [v for v in (video_ids or []) if v]
+    out: dict[str, dict] = {}
+    for batch in _chunks(ids, _MAX_IDS_PER_CALL):
+        resp = await client.get(
+            f"{YOUTUBE_DATA_API}/videos",
+            params={"part": "snippet", "id": ",".join(batch), "key": api_key},
+        )
+        if resp.status_code != 200:
+            _raise_if_quota_stop(resp, "videos.list")
+            raise YouTubeHTTPError(resp.status_code, "videos.list")
+        for item in resp.json().get("items", []):
+            vid = item.get("id")
+            if not vid:
+                continue
+            snippet = item.get("snippet") or {}
+            out[vid] = {
+                "published_at": snippet.get("publishedAt"),
+                "channel_id": snippet.get("channelId"),
+                "description": snippet.get("description") or "",
+            }
+    return out
+
+
+async def fetch_comment_threads(
+    client: httpx.AsyncClient, video_id: str, api_key: str
+) -> tuple[list[dict] | None, str | None]:
+    """Read ONE page of a video's top-level comments (C14.c, 1 quota unit).
+
+    ``commentThreads.list`` ``part=snippet``, the 100 most relevant comments in
+    plain text. Returns ``([{"text", "published_at"}], None)``, or
+    ``(None, "<status>:<reason>")`` when the refusal is specific to the video
+    (comments disabled, members-only, video gone…): a measured outcome, not a
+    crash. A key-level refusal raises :class:`YouTubeQuotaError`. The reason
+    string never contains the URL nor the key.
+    """
+    resp = await client.get(
+        f"{YOUTUBE_DATA_API}/commentThreads",
+        params={
+            "part": "snippet",
+            "videoId": video_id,
+            "maxResults": 100,
+            "order": "relevance",
+            "textFormat": "plainText",
+            "key": api_key,
+        },
+    )
+    if resp.status_code != 200:
+        reason = _raise_if_quota_stop(resp, "commentThreads.list")
+        return None, f"{resp.status_code}:{reason or 'unknown'}"
+    comments: list[dict] = []
+    for item in resp.json().get("items", []):
+        top = ((item.get("snippet") or {}).get("topLevelComment") or {}).get(
+            "snippet"
+        ) or {}
+        comments.append(
+            {
+                "text": top.get("textOriginal") or top.get("textDisplay") or "",
+                "published_at": top.get("publishedAt"),
+            }
+        )
+    return comments, None
 
 
 def uploads_playlist_id(channel_id: str) -> str:

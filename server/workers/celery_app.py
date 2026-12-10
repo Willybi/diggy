@@ -132,6 +132,8 @@ celery_app.conf.update(
         # C15.0 — playlist discovery reads the Deezer/Tidal APIs (rate-limited)
         "workers.tasks.discover_playlists": {"queue": "enrich"},
         "workers.tasks.ingest_beatport_charts": {"queue": "enrich"},
+        # C14.c L5a — links community tracklist lines via Deezer/Beatport
+        "workers.tasks.match_community_tracklists": {"queue": "enrich"},
     },
     # Dead letter queue — consumed by default queue list, inspectable via Redis
     task_default_queue="celery",
@@ -290,6 +292,20 @@ celery_app.conf.update(
             "task": "workers.tasks.link_set_artists",
             "schedule": crontab(hour=5, minute=30),  # tous les jours à 5h30
         },
+        # C14.c L5a — rattachement nocturne des lignes de tracklists communautaires
+        # (sets YouTube, texte seul posé par la lecture de 02h30) au catalog :
+        # recherche Deezer dans les 2 ordres puis Beatport en second recours,
+        # garde-fou de version, création/récupération du morceau, pose de
+        # catalog_id. APIs rate-limitées → queue enrich. 05h40 : après la
+        # liaison des DJ de sets (05h30), dans la fenêtre Deezer creuse ; côté
+        # DRAIN du quota Beatport (s'arrête à plafond − BEATPORT_TRENDS_RESERVE).
+        # Plafond YT_TRACKLIST_LINK_MAX_LINES_PER_RUN, relance d'une ligne non
+        # reliée après YT_TRACKLIST_RELINK_DAYS. Single-instance via
+        # lock:match_community_tracklists, sans autoretry.
+        "match-community-tracklists-daily": {
+            "task": "workers.tasks.match_community_tracklists",
+            "schedule": crontab(hour=5, minute=40),  # tous les jours à 5h40
+        },
         # Backlog time-series sample — toutes les heures à :30 (décalé des runs
         # d'enrichissement à :00 pour ne pas s'y agréger). 24/24 → courbe
         # continue. Read-only sur les tables domaine, pas d'API externe → queue
@@ -309,6 +325,19 @@ celery_app.conf.update(
         "crawl-youtube-channels-daily": {
             "task": "workers.tasks.crawl_youtube_channels",
             "schedule": crontab(hour=1, minute=30),  # tous les jours à 1h30
+        },
+        # C14.c — lecture nocturne des tracklists des sets YouTube (description +
+        # commentaires via l'API Data), stockées en texte seul (rattachement au
+        # catalog = tâche suivante). Relectures à ancre +0/+2/+7/+90 j, plafond
+        # YT_TRACKLIST_MAX_VIDEOS_PER_RUN (≈ 1 unité de quota par vidéo, quota de
+        # 10 000/j PARTAGÉ avec la veille YouTube 01h30 et l'autolink 04h30 ;
+        # arrêt net sur quota épuisé). Bucket 'youtube' dédié, pas d'API Deezer/
+        # Beatport → queue par défaut "celery", pas de task_route. 02h30 : après
+        # la veille des chaînes (01h30, ses nouveaux sets sont lus le soir même).
+        # Single-instance via lock:fetch_youtube_tracklists.
+        "fetch-youtube-tracklists-daily": {
+            "task": "workers.tasks.fetch_youtube_tracklists",
+            "schedule": crontab(hour=2, minute=30),  # tous les jours à 2h30
         },
         # C15.0 — découverte hebdomadaire des playlists éditoriales Deezer/Tidal
         # (candidates pour l'admin + suivi/retrait « auto » derrière l'interrupteur

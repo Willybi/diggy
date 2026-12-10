@@ -704,6 +704,23 @@ class TestSetDetail:
         assert len(data["tracklist"]) == 1
         assert data["tracklist"][0]["raw_title"] == "Cola"
 
+    async def test_tracklist_source_null_by_default(self, client, db):
+        s = DJSet(source="trackid", title="Test Set")
+        db.add(s)
+        await db.commit()
+        await db.refresh(s)
+        r = await client.get(f"/api/sets/{s.id}")
+        assert r.json()["tracklist_source"] is None
+
+    async def test_tracklist_source_community(self, client, db):
+        # C14.c: a YouTube set with a community tracklist exposes its source.
+        s = DJSet(source="youtube", title="YT Set", tracklist_source="community")
+        db.add(s)
+        await db.commit()
+        await db.refresh(s)
+        r = await client.get(f"/api/sets/{s.id}")
+        assert r.json()["tracklist_source"] == "community"
+
 
 class TestSetDetailSourceUrls:
     async def _source_urls(self, client, set_id):

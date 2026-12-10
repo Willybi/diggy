@@ -1770,6 +1770,16 @@ async def materialize_parent(db: AsyncSession, parent_id: int) -> int:
     # A child without tracks (a metadata-only YouTube set) has nothing to merge:
     # its part_number must neither trigger the parts path nor shift timecodes.
     tracked = [c for c in children if child_tracks[c.id]]
+    # C14.c "TrackID wins": a community (YouTube) tracklist never replaces nor
+    # completes a TrackID one. When any TrackID child has tracks, community
+    # children are left out of the merge; the parent is 'community' only when
+    # its tracks come from community children alone.
+    trackid_tracked = [c for c in tracked if c.tracklist_source != "community"]
+    if trackid_tracked:
+        tracked = trackid_tracked
+        parent.tracklist_source = None
+    else:
+        parent.tracklist_source = "community" if tracked else None
     part_numbers = {c.part_number for c in tracked}
     is_parts_case = len(part_numbers) > 1
 

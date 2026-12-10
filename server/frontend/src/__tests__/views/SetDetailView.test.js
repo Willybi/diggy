@@ -416,6 +416,37 @@ describe('SetDetailView', () => {
     expect(count).toContain('18 identifiées')
   })
 
+  // ---- Tracklist provenance (C14.c) ----
+
+  it('shows the community chip and a « reconnues » counter on a community tracklist', async () => {
+    const wrapper = await mountView({ set: makeSet({ tracklist_source: 'community' }) })
+    const chip = wrapper.find('.tracklist .sec-source-chip')
+    expect(chip.exists()).toBe(true)
+    expect(chip.text()).toBe('Tracklist communautaire')
+    expect(chip.attributes('title')).toContain('description ou les commentaires YouTube')
+    const count = wrapper.find('.tracklist .sec-count').text()
+    expect(count).toContain('18 reconnues')
+    expect(count).not.toContain('identifiées')
+  })
+
+  it('keeps the « identifiées » counter and no chip on a TrackID tracklist', async () => {
+    const wrapper = await mountView({ set: makeSet({ tracklist_source: null }) })
+    expect(wrapper.find('.tracklist .sec-source-chip').exists()).toBe(false)
+    expect(wrapper.find('.tracklist .sec-count').text()).toContain('18 identifiées')
+  })
+
+  it('hides the community chip when the community tracklist is empty', async () => {
+    const wrapper = await mountView({
+      set: makeSet({
+        tracklist_source: 'community',
+        total_tracks: 0,
+        identified_tracks: 0,
+        tracklist: [],
+      }),
+    })
+    expect(wrapper.find('.tracklist .sec-source-chip').exists()).toBe(false)
+  })
+
   it('maps an identified row to the full TrackCard shape (no state)', async () => {
     const wrapper = await mountView()
     const card = wrapper.findAllComponents(TrackCard)[0]

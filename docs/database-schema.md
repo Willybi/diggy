@@ -616,6 +616,8 @@ PK: `id`
 | `like_count` | Integer | yes |  |  |  |
 | `event_date` | Date | yes |  |  |  |
 | `channel_canonical` | String(255) | yes |  |  |  |
+| `tracklist_source` | String(20) | yes |  |  |  |
+| `tracklist_checked_at` | DateTime(tz) | yes |  |  |  |
 
 **Indexes:**
 - `ix_sets_parent_set_id`: `parent_set_id`
@@ -654,6 +656,7 @@ PK: `id`
 | `trackid_music_track_id` | Integer | yes |  |  |  |
 | `label` | String(255) | yes |  |  |  |
 | `end_time_ms` | Integer | yes |  |  |  |
+| `match_attempted_at` | DateTime(tz) | yes |  |  |  |
 
 **Indexes:**
 - `ix_set_tracks_catalog_id`: `catalog_id`

@@ -381,6 +381,7 @@ async def get_set_detail(
         styles=dj_set.styles or [],
         channel_canonical=dj_set.channel_canonical,
         event_date=dj_set.event_date,
+        tracklist_source=dj_set.tracklist_source,
     )
 
 

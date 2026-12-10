@@ -271,8 +271,8 @@ def _resolve_once(engine):
     concurrent-merge FK violation (see _run_resolve_set_tracks). Returns the
     number of set_tracks linked.
     """
-    from models import SetTrack
-    from sqlalchemy import select
+    from models import DJSet, SetTrack
+    from sqlalchemy import or_, select
     from sqlalchemy.orm import Session
     from utils import make_normalized_key
     from workers.db import bulk_get_or_create_catalog
@@ -280,12 +280,21 @@ def _resolve_once(engine):
     resolved = 0
 
     with Session(engine) as session:
+        # C14.c: community (YouTube) lines are linked ONLY when Deezer/Beatport
+        # confirm them (dedicated task); this pass creates catalog rows without
+        # validation, so their text-only lines must never reach it.
         tracks = (
             session.execute(
-                select(SetTrack).where(
+                select(SetTrack)
+                .join(DJSet, DJSet.id == SetTrack.set_id)
+                .where(
                     SetTrack.catalog_id.is_(None),
                     SetTrack.is_id == False,  # noqa: E712
                     SetTrack.raw_title.isnot(None),
+                    or_(
+                        DJSet.tracklist_source.is_(None),
+                        DJSet.tracklist_source != "community",
+                    ),
                 )
             )
             .scalars()

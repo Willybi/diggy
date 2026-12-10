@@ -318,6 +318,8 @@ class TestCronSchedulesMatchBeat:
             "workers.tasks.analyze_bpm_previews",
             "workers.tasks.backfill_trackid_sets",
             "workers.tasks.crawl_youtube_channels",
+            "workers.tasks.fetch_youtube_tracklists",
+            "workers.tasks.match_community_tracklists",
             "workers.tasks.check_followed_artists",
             "workers.tasks.refresh_beatport_token",
             "workers.tasks.discover_playlists",

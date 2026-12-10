@@ -36,6 +36,8 @@ CRON_SCHEDULES = {
     "workers.tasks.analyze_bpm_previews": "0 0-4 * * *",
     "workers.tasks.backfill_trackid_sets": "0 2 * * *",
     "workers.tasks.crawl_youtube_channels": "30 1 * * *",
+    "workers.tasks.fetch_youtube_tracklists": "30 2 * * *",
+    "workers.tasks.match_community_tracklists": "40 5 * * *",
     "workers.tasks.check_followed_artists": "45 4 * * *",
     "workers.tasks.refresh_beatport_token": "40 */6 * * *",
     "workers.tasks.discover_playlists": "0 9 * * 6",
