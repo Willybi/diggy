@@ -30,6 +30,14 @@ from workers.artist_names import fold_base, punct_fold_key
 # distinct artists (env-tunable).
 ORG_MIN_ARTISTS = int(os.environ.get("ORG_MIN_ARTISTS", "10"))
 
+# A Discogs-only pick (no official source, no set channel) links automatically
+# (operator decision 2026-12-11). "0"/"false" sends it back to admin review.
+DISCOGS_ONLY_AUTO = os.environ.get("DISCOGS_ONLY_AUTO", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+)
+
 # A folded artist name shorter than this (spaces not counted) makes a sets-exact
 # match unreliable: "Mau P" → "maup", 4 characters → review.
 SHORT_NAME_MIN_LEN = 5
@@ -223,11 +231,16 @@ def decide_artist(
             return _result(AUTO, official, "official")
         return _result(REVIEW, official, "sources_disagree")
 
-    # (d) Discogs (~10 true errors / 372) links only when the sets corroborate it.
+    # (d) Discogs (303 right / 372 in the benchmark, ~10 true errors). Arbitrated
+    # 2026-12-11 by the operator: Discogs alone is reliable enough to link
+    # (DISCOGS_ONLY_AUTO, default on; 0 = back to review). A set channel naming a
+    # DIFFERENT channel is a real disagreement → always review.
     if dg:
         if se == dg:
             return _result(AUTO, dg, "discogs_sets_agree")
-        return _result(REVIEW, dg, "discogs_only")
+        if se:
+            return _result(REVIEW, dg, "discogs_sets_disagree")
+        return _result(AUTO if DISCOGS_ONLY_AUTO else REVIEW, dg, "discogs_only")
 
     # (e) Sets exact (~99 %): auto unless one of the two known false-positive
     # families applies.

@@ -1607,9 +1607,11 @@ class TestAutolinkMultiSource:
         # Discogs only for the artist without an official pick.
         assert sources.calls["discogs"] == ["111"]
         assert stats["discogs_calls"] == 1
-        [prop] = snap["proposals"]
-        assert (prop["subject_key"], prop["reason"]) == ("artist:1", "discogs_only")
+        # Discogs alone links automatically in live (operator decision 2026-12-11).
+        assert stats["decisions"] == {"discogs_only": 1, "official": 1}
+        assert snap["proposals"] == []
         assert "UCoff" in snap["channels"]
+        assert dg_id in snap["channels"]
 
     def test_discogs_skipped_without_token(self, channels_task, monkeypatch):
         def _seed(session):

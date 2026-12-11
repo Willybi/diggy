@@ -32,8 +32,9 @@ export function flagStatusFr(status, { plural = false } = {}) {
 const CHANNEL_PROPOSAL_REASON_FR = {
   official: 'Lien officiel (Wikidata / MusicBrainz), sources d’accord',
   sources_disagree: 'Lien officiel, mais les sources se contredisent',
-  discogs_only: 'Discogs seul, sans confirmation',
+  discogs_only: 'Discogs seul',
   discogs_sets_agree: 'Discogs confirmé par les sets',
+  discogs_sets_disagree: 'Discogs et les sets désignent des chaînes différentes',
   sets_exact: 'Nom identique à la chaîne des sets',
   sets_exact_non_latin_title: 'Nom identique dans les sets, titre non latin',
   sets_exact_short_name: 'Nom identique dans les sets, nom trop court',

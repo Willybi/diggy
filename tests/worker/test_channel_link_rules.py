@@ -169,8 +169,11 @@ def _sets(exact=None, included=None, guard=None):
         (dict(wikidata=[A], sets=_sets(included=B)), "auto", A, "link", "official"),
         # (d) Discogs
         (dict(discogs=[B], sets=_sets(exact=B)), "auto", B, "link", "discogs_sets_agree"),
-        (dict(discogs=[B]), "review", B, "link", "discogs_only"),
-        (dict(discogs=[B], sets=_sets(exact=A)), "review", B, "link", "discogs_only"),
+        # Discogs alone links automatically (operator decision 2026-12-11)
+        (dict(discogs=[B]), "auto", B, "link", "discogs_only"),
+        # ... but a set channel naming ANOTHER channel is a disagreement
+        (dict(discogs=[B], sets=_sets(exact=A)), "review", B, "link",
+         "discogs_sets_disagree"),
         # (e) sets exact
         (dict(sets=_sets(exact=A)), "auto", A, "link", "sets_exact"),
         (dict(sets=_sets(exact=A, guard="non_latin_title")),
