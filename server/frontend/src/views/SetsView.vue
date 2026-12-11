@@ -108,11 +108,12 @@
         </button>
         <button
           class="st-th st-th--btn st-th--center col-tracks lt-th lt-th--btn lt-th--center"
-          :class="{ 'is-sorted': effSort === 'tracks' }"
+          :class="{ 'is-sorted': effSort === 'coverage' }"
           type="button"
-          @click="onHeaderSort('tracks')"
+          title="Part de la durée du set identifiée"
+          @click="onHeaderSort('coverage')"
         >
-          Tracks<span v-if="effSort === 'tracks'" class="st-arr">{{ arrow }}</span>
+          Identifié<span v-if="effSort === 'coverage'" class="st-arr">{{ arrow }}</span>
         </button>
         <button
           class="st-th st-th--btn st-th--right col-dur lt-th lt-th--btn lt-th--right"
@@ -326,11 +327,13 @@
 
           <div class="st-cell col-tracks st-cell--center">
             <ScoreRing
+              v-if="setCoverage(s)"
               mode="pct"
               size="md"
-              :score="s.total_tracks ? s.identified_tracks / s.total_tracks : 0"
-              :label="`${s.identified_tracks} / ${s.total_tracks} tracks identifiés`"
+              :score="setCoverage(s).ratio"
+              :label="setCoverage(s).label"
             />
+            <span v-else class="st-null">—</span>
           </div>
 
           <div class="st-cell col-dur st-cell--right">
@@ -539,6 +542,7 @@ import Artwork from '../components/Artwork.vue'
 import ArtistLinks from '../components/ArtistLinks.vue'
 import StyleTag from '../components/StyleTag.vue'
 import ScoreRing from '../components/ScoreRing.vue'
+import { setCoverage } from '../utils/setCoverage.js'
 import LikeDislike from '../components/LikeDislike.vue'
 import AddModal from '../components/AddModal.vue'
 import AddToCollectionButton from '../components/AddToCollectionButton.vue'
@@ -630,7 +634,7 @@ const criteria = [
 ]
 
 // Sort is URL state but not a filter (never a chip, never counted in the badge).
-const SORT_FIELDS = ['title', 'date', 'tracks', 'duration']
+const SORT_FIELDS = ['title', 'date', 'tracks', 'coverage', 'duration']
 const urlCriteria = [
   ...criteria,
   {
@@ -660,9 +664,16 @@ const SORT_OPTIONS = [
   { value: 'date', label: 'Date (récent)' },
   { value: 'title', label: 'Titre A–Z' },
   { value: 'tracks', label: 'Nombre de tracks' },
+  { value: 'coverage', label: 'Part identifiée' },
   { value: 'duration', label: 'Durée' },
 ]
-const DEFAULT_ORDER = { title: 'asc', date: 'desc', tracks: 'desc', duration: 'desc' }
+const DEFAULT_ORDER = {
+  title: 'asc',
+  date: 'desc',
+  tracks: 'desc',
+  coverage: 'desc',
+  duration: 'desc',
+}
 
 // Effective sort/order — the criterion default (null) means « date desc ».
 const effSort = computed(() => state.sort || 'date')

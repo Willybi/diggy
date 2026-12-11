@@ -117,6 +117,7 @@ function makeSet(overrides = {}) {
     last_crawled_at: '2026-06-03T00:00:00Z',
     total_tracks: 26,
     identified_tracks: 18,
+    coverage: 0.5,
     artists: [
       { artist_id: 10, artist_name: 'Amelie Lens', has_artwork: false, role: 'dj', position: 0 },
     ],
@@ -232,23 +233,31 @@ describe('SetDetailView', () => {
   it('renders all four stat labels when duration and date are present', async () => {
     const wrapper = await mountView()
     const labels = wrapper.findAll('.stat-label').map((l) => l.text())
-    expect(labels).toEqual(['Durée', 'Date', 'Tracks', 'Identifiées'])
+    expect(labels).toEqual(['Durée', 'Date', 'Tracks', 'Durée identifiée'])
     expect(wrapper.findAll('.stat-cell')[2].find('.stat-val').text()).toBe('26')
   })
 
   it('masks the Durée and Date cells when their values are null', async () => {
     const wrapper = await mountView({ set: makeSet({ duration_ms: null, played_date: null }) })
     const labels = wrapper.findAll('.stat-label').map((l) => l.text())
-    expect(labels).toEqual(['Tracks', 'Identifiées'])
+    expect(labels).toEqual(['Tracks', 'Durée identifiée'])
   })
 
-  it('renders the identified ScoreRing in pct mode with the ratio and the fraction', async () => {
+  it('renders the ScoreRing on the share of the set DURATION identified', async () => {
     const wrapper = await mountView()
     const ring = wrapper.findComponent(ScoreRing)
     expect(ring.props('mode')).toBe('pct')
     expect(ring.props('size')).toBe('md')
-    expect(ring.props('score')).toBeCloseTo(18 / 26)
+    expect(ring.props('score')).toBe(0.5)
+    // 50 % of a 60 min set.
+    expect(wrapper.find('.ident-frac').text()).toBe('30/60 min')
+  })
+
+  it('falls back on the recognised-lines ratio when the coverage is unknown', async () => {
+    const wrapper = await mountView({ set: makeSet({ coverage: null }) })
+    expect(wrapper.findComponent(ScoreRing).props('score')).toBeCloseTo(18 / 26)
     expect(wrapper.find('.ident-frac').text()).toBe('18/26')
+    expect(wrapper.findAll('.stat-label').at(-1).text()).toBe('Reconnues')
   })
 
   // ---- Set without a tracklist (metadata-only YouTube set) ----

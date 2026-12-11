@@ -54,6 +54,7 @@ function makeItems() {
       has_artwork: true,
       total_tracks: 10,
       identified_tracks: 7,
+      coverage: 0.7,
     },
     {
       id: 2,
@@ -333,16 +334,18 @@ describe('SetsView', () => {
     expect(source.getItems().map((t) => t.catalog_id)).toEqual([500, 501])
   })
 
-  it('sends the composite sort (-date → -tracks) when a header is clicked', async () => {
+  it('sends the composite sort (-date → -coverage) when a header is clicked', async () => {
     const wrapper = await mountView()
     const before = listCalls().length
-    const tracksHeader = wrapper.findAll('.st-th--btn').find((h) => h.text().startsWith('Tracks'))
+    const tracksHeader = wrapper
+      .findAll('.st-th--btn')
+      .find((h) => h.text().startsWith('Identifié'))
     await tracksHeader.trigger('click')
     await flushPromises()
 
     expect(listCalls().length).toBe(before + 1)
     // New column → default descending (leading '-').
-    expect(lastListParams().sort).toBe('-tracks')
+    expect(lastListParams().sort).toBe('-coverage')
   })
 
   it('shows an instant skeleton on mount, replaced by the rows once the list resolves', async () => {

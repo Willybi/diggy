@@ -88,6 +88,9 @@ class ArtistSetOut(BaseModel):
     has_artwork: bool = False
     total_tracks: int = 0
     identified_tracks: int = 0
+    # Share of the set's DURATION that is identified, 0..1 (trackid/coverage.py);
+    # None when unknown (YouTube / community tracklists).
+    coverage: Optional[float] = None
     artists: list[str] = []
     duration_ms: Optional[int] = None
 

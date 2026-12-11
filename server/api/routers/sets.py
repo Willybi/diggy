@@ -374,6 +374,7 @@ async def get_set_detail(
         last_crawled_at=dj_set.last_crawled_at,
         total_tracks=total,
         identified_tracks=identified,
+        coverage=dj_set.time_hit_rate,
         artists=artists,
         tracklist=tracklist,
         top_genres=top_genres,

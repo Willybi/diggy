@@ -18,6 +18,9 @@ class SetListItemOut(BaseModel):
     has_artwork: bool = False
     total_tracks: int = 0
     identified_tracks: int = 0
+    # Share of the set's DURATION that is identified, 0..1 (trackid/coverage.py);
+    # None when unknown (YouTube / community tracklists).
+    coverage: Optional[float] = None
     artists: list[ArtistRef] = []
     top_genres: list[TopGenreOut] = []
     # C13.a TrackID set signals surfaced in the UI (source channel + genre signal).
@@ -71,6 +74,9 @@ class DJSetOut(BaseModel):
     last_crawled_at: Optional[datetime] = None
     total_tracks: int = 0
     identified_tracks: int = 0
+    # Share of the set's DURATION that is identified, 0..1 (trackid/coverage.py);
+    # None when unknown (YouTube / community tracklists).
+    coverage: Optional[float] = None
     # C13.a TrackID set signals surfaced in the UI (inherited by DJSetDetailOut).
     channel: Optional[str] = None
     styles: list[str] = []
@@ -135,6 +141,9 @@ class SimilarSetOut(BaseModel):
     has_artwork: bool = False
     total_tracks: int = 0
     identified_tracks: int = 0
+    # Share of the set's DURATION that is identified, 0..1 (trackid/coverage.py);
+    # None when unknown (YouTube / community tracklists).
+    coverage: Optional[float] = None
     artists: list[str] = []
     score: float
 

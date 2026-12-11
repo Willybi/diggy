@@ -474,7 +474,9 @@ class TestImportDetailCapture:
         )
         assert dj_set.channel is None
         assert dj_set.styles == []
-        assert dj_set.time_hit_rate is None
+        # No timeHitRate in the payload → recomputed from the track timecodes:
+        # a known duration with no identified track is 0 % covered.
+        assert dj_set.time_hit_rate == 0.0
         assert dj_set.favourite_count is None
 
     async def test_persists_derived_metadata(self, db):

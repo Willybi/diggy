@@ -10,6 +10,7 @@ from utils import normalize, search_fold
 from workers.set_title_meta import canonicalize_channel, extract_event_date
 
 from trackid.client import TrackIDClient
+from trackid.coverage import resolve_time_coverage
 from trackid.parsing import is_id_track, parse_timespan_to_ms, parse_trackid_date
 from trackid.reliability import compute_set_unreliable, is_placeholder_artwork_url
 
@@ -143,7 +144,8 @@ async def import_audiostream(
     # rest are data-only.
     dj_set.channel = detail.get("channel")
     dj_set.styles = _normalize_styles(detail.get("styles"))
-    dj_set.time_hit_rate = detail.get("timeHitRate")
+    # time_hit_rate is resolved after the tracklist loop below (it falls back on
+    # the track timecodes when the payload has no timeHitRate).
     dj_set.track_hit_rate = detail.get("trackHitRate")
     dj_set.favourite_count = detail.get("favouriteCount")
     dj_set.like_count = detail.get("likeCount")
@@ -186,6 +188,7 @@ async def import_audiostream(
     merged = client.merge_tracklist(detail)
     track_count = 0
     id_track_count = 0
+    intervals: list[tuple[int | None, int | None]] = []
 
     for idx, track in enumerate(merged):
         raw_title = track.get("title")
@@ -211,6 +214,14 @@ async def import_audiostream(
         track_count += 1
         if is_id:
             id_track_count += 1
+        else:
+            intervals.append((timecode_ms, end_time_ms))
+
+    # Time coverage = share of the set's DURATION that is identified (see
+    # trackid/coverage.py) — the "% identified" every surface displays.
+    dj_set.time_hit_rate = resolve_time_coverage(
+        detail.get("timeHitRate"), dj_set.duration_ms, intervals
+    )
 
     # C8 reliability: dominant signal is the ID ratio; the secondary signal is a
     # missing source_url combined with the generic TrackID placeholder cover.

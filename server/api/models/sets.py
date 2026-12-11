@@ -53,8 +53,8 @@ class DJSet(Base):
     search_text = Column(String(500), nullable=True)
     part_number = Column(Integer, nullable=True)
     part_total = Column(Integer, nullable=True)
-    # C6.b re-crawl state — completion_pct is is_id-based (catalog_id is reset
-    # by re-imports and cannot back a stable metric)
+    # C6.b re-crawl state — completion_pct = trackid_index.time_hit_rate for
+    # TrackID sets since C12 C.1 (linked/lines for community tracklists)
     completion_pct = Column(Float, nullable=True)
     last_recrawl_at = Column(DateTime(timezone=True), nullable=True)
     # Consecutive re-crawls WITHOUT progression; reset to 0 whenever
@@ -80,6 +80,9 @@ class DJSet(Base):
     # favourite / like counts are data-only ("it costs nothing, it'll be there").
     channel = Column(String(255), nullable=True)
     styles = Column(StringArray, nullable=True)
+    # Share of the set DURATION that is identified, 0..1 — the "% identified"
+    # shown everywhere (trackid/coverage.py): TrackID's timeHitRate, else
+    # recomputed from the track timecodes; virtual parent = best child.
     time_hit_rate = Column(Float, nullable=True)
     track_hit_rate = Column(Float, nullable=True)
     favourite_count = Column(Integer, nullable=True)

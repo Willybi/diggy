@@ -1655,6 +1655,7 @@ async def sync_parent_metadata(db: AsyncSession, parent_id: int) -> None:
                 DJSet.styles,
                 DJSet.unreliable,
                 DJSet.has_artwork,
+                DJSet.time_hit_rate,
             )
             .where(DJSet.parent_set_id == parent_id)
             .order_by(DJSet.id)
@@ -1674,6 +1675,11 @@ async def sync_parent_metadata(db: AsyncSession, parent_id: int) -> None:
     parent.styles = styles or None
 
     parent.unreliable = all(c.unreliable for c in children)
+
+    # Time coverage: the best-covered child (the children are the same
+    # performance, the parent's tracklist is their union).
+    rates = [c.time_hit_rate for c in children if c.time_hit_rate is not None]
+    parent.time_hit_rate = max(rates) if rates else None
 
     # Additive on purpose: a link already on the parent is never removed.
     linked = set(

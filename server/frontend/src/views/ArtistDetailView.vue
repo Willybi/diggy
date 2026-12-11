@@ -161,7 +161,7 @@
           >
             <template v-if="setIdentifiedPct(s) != null" #footer>
               <span class="set-ident-val">{{ setIdentifiedPct(s) }}&#8239;%</span>
-              <span class="set-ident-lbl">identifiées</span>
+              <span class="set-ident-lbl">identifié</span>
             </template>
           </SetCard>
         </div>
@@ -275,6 +275,7 @@ import PlatformLink from '../components/PlatformLink.vue'
 import AddToCollectionButton from '../components/AddToCollectionButton.vue'
 import { fmtNum, pl } from '../utils/format'
 import { stripDisambiguationNumber } from '../utils/artistSplit.js'
+import { setCoverage } from '../utils/setCoverage.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -357,14 +358,14 @@ function mapSet(s) {
     has_artwork: s.has_artwork,
     total_tracks: s.total_tracks,
     identified_tracks: s.identified_tracks,
+    coverage: s.coverage,
     artists: s.artists,
   }
 }
 
-// % identifiées for the SetCard footer badge — null (no footer) when total is 0.
+// % identifié for the SetCard footer badge — null (no footer) when unknown.
 function setIdentifiedPct(s) {
-  if (!s.total_tracks) return null
-  return Math.round((s.identified_tracks / s.total_tracks) * 100)
+  return setCoverage(s)?.pct ?? null
 }
 
 // A row is "playing" only while the audio is actually running (same as Set/Playlist Detail).

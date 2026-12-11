@@ -70,13 +70,11 @@
               <span class="stat-label">Tracks</span>
               <span class="stat-val">{{ djSet.total_tracks }}</span>
             </div>
-            <div v-if="hasTracklist" class="stat-cell stat-cell--ident">
-              <span class="stat-label">Identifiées</span>
+            <div v-if="hasTracklist && coverage" class="stat-cell stat-cell--ident">
+              <span class="stat-label">{{ coverageTitle }}</span>
               <span class="ident-val">
-                <ScoreRing mode="pct" size="md" :score="identifiedRatio" :label="identifiedLabel" />
-                <span class="ident-frac"
-                  >{{ djSet.identified_tracks }}/{{ djSet.total_tracks }}</span
-                >
+                <ScoreRing mode="pct" size="md" :score="coverage.ratio" :label="coverage.label" />
+                <span class="ident-frac">{{ coverageDetail }}</span>
               </span>
             </div>
           </div>
@@ -215,6 +213,7 @@ import AddToCollectionButton from '../components/AddToCollectionButton.vue'
 import { useAuthStore } from '../stores/auth.js'
 import { useAudioPlayer } from '../stores/audioPlayer'
 import { fmtMs, fmtDate, pl } from '../utils/format'
+import { setCoverage } from '../utils/setCoverage.js'
 
 const route = useRoute()
 const auth = useAuthStore()
@@ -236,15 +235,22 @@ const effDate = computed(() => djSet.value?.event_date || djSet.value?.played_da
 // TrackID styles (C13.a) — raw source genre signal, capped for display.
 const styles = computed(() => (djSet.value?.styles ?? []).slice(0, 8))
 
-// Ring % identifiées — proportion 0..1, division guarded when total_tracks is 0.
-const identifiedRatio = computed(() => {
-  const s = djSet.value
-  if (!s || !s.total_tracks) return 0
-  return s.identified_tracks / s.total_tracks
-})
-const identifiedLabel = computed(
-  () => `${Math.round(identifiedRatio.value * 100)} % de tracks identifiées`,
+// Ring « % identifié » — share of the set DURATION identified (TrackID), else
+// the recognised-lines ratio of a community tracklist (utils/setCoverage.js).
+const coverage = computed(() => setCoverage(djSet.value))
+const coverageTitle = computed(() =>
+  djSet.value?.coverage != null ? 'Durée identifiée' : 'Reconnues',
 )
+// Under the ring: identified minutes / total minutes when the duration is known.
+const coverageDetail = computed(() => {
+  const s = djSet.value
+  if (!s) return ''
+  if (s.coverage != null && s.duration_ms) {
+    const total = Math.round(s.duration_ms / 60000)
+    return `${Math.round(total * s.coverage)}/${total} min`
+  }
+  return `${s.identified_tracks}/${s.total_tracks}`
+})
 
 // The back source value `1001tracklists` maps to the PlatformLink key `1001tl`;
 // the others (youtube / soundcloud / trackid) are identical keys.

@@ -185,6 +185,7 @@ async def list_sets(
         "date": DJSet.played_date,
         "tracks": total_tracks_expr,
         "duration": DJSet.duration_ms,
+        "coverage": DJSet.time_hit_rate,
     }
     key = sort or "-date"
     descending = key.startswith("-")
@@ -260,6 +261,7 @@ async def list_sets(
             has_artwork=s.has_artwork,
             total_tracks=total_tracks,
             identified_tracks=identified,
+            coverage=s.time_hit_rate,
             artists=set_artists_map.get(s.id, []),
             top_genres=top_genres_map.get(s.id, []),
             channel=s.channel,

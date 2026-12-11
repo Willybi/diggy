@@ -1452,6 +1452,7 @@ async def _compute_similar_sets(
                 "has_artwork": s.has_artwork,
                 "total_tracks": total,
                 "identified_tracks": ident,
+                "coverage": s.time_hit_rate,
                 "artists": artists_by_set.get(s.id, []),
                 "score": round(score, 4),
             }

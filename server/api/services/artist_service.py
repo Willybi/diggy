@@ -680,6 +680,7 @@ async def get_detail(
             .filter(SetTrack.is_id.is_(False))
             .label("identified_tracks"),
             DJSet.duration_ms,
+            DJSet.time_hit_rate,
         )
         .join(DJSet, DJSet.id == SetArtist.set_id)
         .outerjoin(SetTrack, SetTrack.set_id == DJSet.id)
@@ -697,6 +698,7 @@ async def get_detail(
             DJSet.has_artwork,
             SetArtist.role,
             DJSet.duration_ms,
+            DJSet.time_hit_rate,
         )
         .order_by(DJSet.played_date.desc().nulls_last())
     )
@@ -727,6 +729,7 @@ async def get_detail(
             total_tracks=r[5],
             identified_tracks=r[6],
             duration_ms=r[7],
+            coverage=r[8],
             artists=artists_by_set.get(r[0], []),
         )
         for r in set_rows
