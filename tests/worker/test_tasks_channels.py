@@ -1664,6 +1664,44 @@ class TestAutolinkMultiSource:
         assert (prop["decision"], prop["ext"]) == ("review", "UCbr")
         assert snap["channels"] == {}
 
+    def test_organizers_run_even_when_artist_loop_hits_deadline(
+        self, channels_task, monkeypatch
+    ):
+        """Prod 2026-12-11: the MusicBrainz-paced artist loop always ran to the
+        deadline, so an organizer step placed AFTER it never ran. It now runs first."""
+        import workers.channel_set_evidence as cse
+        import workers.tasks.channels as channels_mod
+
+        order = []
+
+        async def _orgs(db, *, min_artists):
+            order.append("organizers")
+            return [
+                {"external_id": "UCbr", "name": "Boiler Room", "n_artists": 40,
+                 "n_videos": 90, "dominant_share": 0.9},
+            ]
+
+        async def _artists_eat_the_window(pending, *, stats, **kwargs):
+            order.append("artists")
+            stats["deadline_hit"] = True
+
+        monkeypatch.setattr(cse, "load_organizer_candidates", _orgs)
+        monkeypatch.setattr(channels_mod, "_link_artists", _artists_eat_the_window)
+        out = _run_core(
+            monkeypatch,
+            seed_fn=lambda session: None,
+            read_fn=_read_all,
+            resolve_stub=_Sources(),
+            fake_redis=_FakeRedis(),
+        )
+        stats, snap = out["stats"], out["snapshot"]
+
+        assert order == ["organizers", "artists"]
+        assert stats["deadline_hit"] is True
+        assert stats["org_proposals"] == 1
+        [prop] = snap["proposals"]
+        assert prop["subject_key"] == "org:boiler room"
+
     def test_no_api_key_skips_decisions_without_dedup(
         self, channels_task, monkeypatch
     ):

@@ -56,6 +56,8 @@ Run order (AV9 deadline checked before each step / batch):
      (e.g. left by a shadow night) turns ``accepted`` (+ ``decided_at``) in the same
      transaction; its other proposals and decided rows are untouched;
   g. organizer channels (multi-artist venues / radios) → ``review`` proposals only.
+     EXECUTED right after b. (before the artist loop c.–f.): DB only, seconds, and
+     the MusicBrainz-paced artist loop always runs to the deadline.
 
 Mode ``CHANNEL_AUTOLINK_MODE`` (read at run time): ``shadow`` (DEFAULT, any unknown
 value) creates or changes NO channel from a decision — an ``auto`` decision is
@@ -99,9 +101,12 @@ logger = logging.getLogger(__name__)
 # task.soft_time_limit at runtime). The TTL is STRICTLY above the hard time_limit so
 # a live run's lock can never expire under it; a worker killed mid-run leaves an
 # orphan lock that self-heals within the TTL.
-CHANNEL_AUTOLINK_SOFT_TIME_LIMIT = 1800
-CHANNEL_AUTOLINK_TIME_LIMIT = 2100
-CHANNEL_AUTOLINK_LOCK_TTL = 2400
+# 2 h window (04:30 → 06:30): the artist loop is MusicBrainz-bound (~40 % of MB
+# calls answered 503 in prod on 2026-12-11, whatever our pacing), so a 30 min
+# window only covered ~120 artists/run — a ~30k first pass would have taken months.
+CHANNEL_AUTOLINK_SOFT_TIME_LIMIT = 7200
+CHANNEL_AUTOLINK_TIME_LIMIT = 7500
+CHANNEL_AUTOLINK_LOCK_TTL = 7800
 
 # AV9 — margin (seconds) subtracted from the soft limit to build an internal
 # monotonic deadline checked before each batch AND before each MusicBrainz call (a
@@ -398,7 +403,7 @@ async def _autolink_channels(
     fill_max_units=CHANNEL_SET_FILL_DEFAULT_MAX_UNITS,
     discogs_token="",
 ):
-    """Watch sync → sets back-fill → multi-source decisions → organizers.
+    """Watch sync → sets back-fill → organizers → multi-source artist decisions.
 
     ``session_factory`` is an async ``sessionmaker``; ``redis_client`` a sync Redis
     (or stand-in) for the per-artist dedup; ``http_client`` serves Wikidata /
@@ -444,6 +449,15 @@ async def _autolink_channels(
     if stats["deadline_hit"]:
         return _finish(stats, yt_budget)
 
+    # g. Organizer channels — run BEFORE the artist loop: DB only (seconds, no
+    # quota, no external call) and it needs the channel ids filled just above,
+    # whereas the MusicBrainz-paced artist loop always runs to the deadline (a step
+    # placed after it never ran in prod, 2026-12-11).
+    if time.monotonic() >= deadline:
+        stats["deadline_hit"] = True
+        return _finish(stats, yt_budget)
+    await _propose_organizers(session_factory, stats=stats)
+
     # c./d. Worklist (cohort T1 → T2 → …, then the rest) minus the deduped artists.
     candidates = await _load_link_candidates(session_factory)
     stats["candidates"] = len(candidates)
@@ -474,13 +488,6 @@ async def _autolink_channels(
             yt_budget=yt_budget,
             stats=stats,
         )
-
-    # g. Organizer channels: DB only, no quota — still run after a quota stop.
-    if not stats["deadline_hit"]:
-        if time.monotonic() >= deadline:
-            stats["deadline_hit"] = True
-        else:
-            await _propose_organizers(session_factory, stats=stats)
 
     return _finish(stats, yt_budget)
 
