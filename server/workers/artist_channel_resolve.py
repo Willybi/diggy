@@ -55,7 +55,7 @@ from urllib.parse import quote
 
 import httpx
 from workers.artist_names import punct_fold_key
-from workers.youtube import fetch_channel_title, search_channels
+from workers.youtube import fetch_channel_title, resolve_channel_refs, search_channels
 
 logger = logging.getLogger(__name__)
 
@@ -500,6 +500,15 @@ async def _accept_official_channel(
             exc,
         )
         return True, None
+    if title is None:
+        # channels.list answered with no item: the channel no longer exists (deleted
+        # or terminated). A dead official link must not be proposed — fall through.
+        logger.info(
+            "resolve_artist_channel: rejecting unknown channel %s for %r",
+            channel_id,
+            name,
+        )
+        return False, None
     if is_topic_channel(title):
         logger.info(
             "resolve_artist_channel: rejecting '- Topic' channel %s (%r) for %r",
@@ -864,6 +873,36 @@ async def discogs_links(
     return out
 
 
+async def _mb_ref_to_channel_id(
+    yt_client: httpx.AsyncClient, mb: dict, api_key: str, *, name: str
+) -> str | None:
+    """The « UC… » id behind a MusicBrainz YouTube link, or ``None``.
+
+    MusicBrainz often stores a ``@handle`` / ``/user/`` / ``/c/`` URL rather than a
+    channel id, and such a handle can be dead (renamed or deleted channel —
+    2026-12-11: « @twogirlsonemom » was proposed, then « Confirmer » failed with
+    « channel_id introuvable »). The ref is resolved through
+    :func:`workers.youtube.resolve_channel_refs` (forHandle/forUsername, 1 unit,
+    never ``search.list``); an unresolvable ref returns ``None`` so the cascade
+    falls through instead of proposing a link that cannot be confirmed.
+    """
+    url = mb.get("channel_url")
+    ref = parse_youtube_ref(url) if url else None
+    if not ref:
+        return mb.get("channel_id")
+    if ref[0] == "channel_id":
+        return ref[1]
+    mapping, _units = await resolve_channel_refs(yt_client, [ref], api_key)
+    cid = mapping.get(ref)
+    if not cid:
+        logger.info(
+            "resolve_artist_channel: musicbrainz link %s for %r does not resolve",
+            url,
+            name,
+        )
+    return cid
+
+
 async def resolve_artist_channel(
     name: str,
     *,
@@ -922,13 +961,14 @@ async def resolve_artist_channel(
             mb_client, name, sleep=sleep, user_agent=user_agent
         )
         has_soundcloud = has_soundcloud or mb["has_soundcloud"]
-        if mb["channel_id"]:
+        mb_cid = await _mb_ref_to_channel_id(yt_client, mb, api_key, name=name)
+        if mb_cid:
             accept, title = await _accept_official_channel(
-                yt_client, mb["channel_id"], api_key, name=name
+                yt_client, mb_cid, api_key, name=name
             )
             if accept:
                 return {
-                    "channel_id": mb["channel_id"],
+                    "channel_id": mb_cid,
                     "channel_title": title,
                     "url": mb["channel_url"],
                     "method": "musicbrainz",

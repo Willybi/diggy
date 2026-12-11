@@ -641,6 +641,103 @@ class TestResolveArtistChannelCascade:
         assert got["method"] == "search"
         assert got["channel_id"] == real
 
+    @staticmethod
+    def _yt_handles(*, handles, titles, search_hits=None):
+        """YouTube fake: ``forHandle`` → id from ``handles`` (absent = dead
+        handle), ``channels.list?id=`` → title from ``titles`` (absent = deleted
+        channel), ``search`` → ``search_hits``."""
+
+        def handler(url, params):
+            if url.endswith("/channels"):
+                if "forHandle" in params:
+                    cid = handles.get(params["forHandle"])
+                    return _FakeResp(200, {"items": [{"id": cid}] if cid else []})
+                title = titles.get(params.get("id"))
+                items = [{"snippet": {"title": title}}] if title else []
+                return _FakeResp(200, {"items": items})
+            if url.endswith("/search"):
+                return _FakeResp(200, _yt_search_payload(search_hits or []))
+            raise AssertionError(f"unexpected request to {url}")
+
+        return handler
+
+    def test_musicbrainz_dead_handle_falls_through(self):
+        # Prod 2026-12-11: MB stored « youtube.com/@twogirlsonemom », a handle YouTube
+        # no longer knows; it was proposed, then « Confirmer » failed. It must now be
+        # skipped — the search tier answers instead (here: nothing matching).
+        wiki = _FakeClient(_wiki_handler({}, search_hits=[]))
+        mb = _FakeClient(
+            _mb_handler(
+                relations=[
+                    {"url": {"resource": "https://www.youtube.com/@twogirlsonemom"}}
+                ]
+            )
+        )
+        yt = _FakeClient(self._yt_handles(handles={}, titles={}))
+        got = asyncio.run(
+            resolve_artist_channel(
+                "Two Girls One Mom",
+                wiki_client=wiki,
+                mb_client=mb,
+                yt_client=yt,
+                api_key="k",
+                sleep=_nosleep,
+            )
+        )
+        assert got is None
+
+    def test_musicbrainz_live_handle_resolved_to_channel_id(self):
+        cid = "UClivehandle0000000000"
+        wiki = _FakeClient(_wiki_handler({}, search_hits=[]))
+        mb = _FakeClient(
+            _mb_handler(
+                relations=[{"url": {"resource": "https://www.youtube.com/@benufo"}}]
+            )
+        )
+        yt = _FakeClient(
+            self._yt_handles(handles={"@benufo": cid}, titles={cid: "Ben UFO"})
+        )
+        got = asyncio.run(
+            resolve_artist_channel(
+                "Ben UFO",
+                wiki_client=wiki,
+                mb_client=mb,
+                yt_client=yt,
+                api_key="k",
+                sleep=_nosleep,
+            )
+        )
+        assert got["method"] == "musicbrainz"
+        assert got["channel_id"] == cid
+        assert got["channel_title"] == "Ben UFO"
+
+    def test_official_deleted_channel_falls_through(self):
+        # A Wikidata UC id that channels.list no longer knows (deleted channel) is
+        # rejected, the cascade falls through to search.
+        real = "UCrealchannelid00000000"
+        claims = {"P31": [_entity_claim("Q5")], "P2397": [_string_claim(_UC)]}
+        wiki = _FakeClient(_wiki_handler(claims))
+        mb = _FakeClient(_mb_handler(relations=[]))
+        yt = _FakeClient(
+            self._yt_handles(
+                handles={},
+                titles={real: "Adam Beyer"},
+                search_hits=[(real, "Adam Beyer")],
+            )
+        )
+        got = asyncio.run(
+            resolve_artist_channel(
+                "Adam Beyer",
+                wiki_client=wiki,
+                mb_client=mb,
+                yt_client=yt,
+                api_key="k",
+                sleep=_nosleep,
+            )
+        )
+        assert got["method"] == "search"
+        assert got["channel_id"] == real
+
     def test_official_normal_title_populated(self):
         # A non-Topic official title is accepted and carried on channel_title.
         claims = {"P31": [_entity_claim("Q5")], "P2397": [_string_claim(_UC)]}
