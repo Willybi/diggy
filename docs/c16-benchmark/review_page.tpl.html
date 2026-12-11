@@ -1,0 +1,243 @@
+<title>Validation des genres</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one review queue — sticky progress bar, then one card per track, verdict buttons at the card's foot. */
+:root {
+  --bg: #f4f5f2; --surface: #ffffff; --ink: #1c211f; --muted: #5f6964; --line: #d9ddd8;
+  --accent: #2f6f5e; --accent-soft: #e2efe9; --accent-ink: #ffffff;
+  --warn: #9a5b13; --warn-soft: #f6ead9; --other: #4b5a8a; --other-soft: #e6e9f4;
+  --done: #eef3f0;
+  --f-body: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #121615; --surface: #1b201e; --ink: #e6ebe8; --muted: #98a39e; --line: #2d3532;
+  --accent: #6fc0a5; --accent-soft: #1f3a31; --accent-ink: #0d1412;
+  --warn: #e0a35a; --warn-soft: #3a2b18; --other: #9fb0e6; --other-soft: #252c44; --done: #17201c; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #121615; --surface: #1b201e; --ink: #e6ebe8; --muted: #98a39e; --line: #2d3532;
+  --accent: #6fc0a5; --accent-soft: #1f3a31; --accent-ink: #0d1412;
+  --warn: #e0a35a; --warn-soft: #3a2b18; --other: #9fb0e6; --other-soft: #252c44; --done: #17201c; color-scheme: dark }
+body { background: var(--bg); color: var(--ink); font: 15px/1.45 var(--f-body); }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--surface); }
+.wrap { max-width: 820px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 0 48px; }
+header.bar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); }
+header .wrap { padding-block: 14px; display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; }
+h1 { font-size: 18px; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+.progress { flex: 1 1 220px; display: flex; align-items: center; gap: 10px; font-family: var(--f-mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.track { flex: 1; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.track i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+.filters { display: flex; gap: 6px; }
+.filters button { font: 500 13px var(--f-body); padding: 5px 10px; border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 6px; cursor: pointer; }
+.filters button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.intro { color: var(--muted); max-width: 65ch; margin: 18px 0 8px; }
+.status { font-size: 13px; color: var(--warn); min-height: 1.2em; margin-bottom: 8px; }
+.list { display: flex; flex-direction: column; gap: 12px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.card.answered { background: var(--done); }
+.head { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; flex-wrap: wrap; }
+.who { min-width: 0; }
+.who .artist { font-weight: 600; }
+.who .title { color: var(--ink); }
+.num { font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+.meta { font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.links { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; align-items: baseline; }
+.nopreview { font-size: 12px; color: var(--warn); background: var(--warn-soft); padding: 2px 8px; border-radius: 4px; }
+.links a { color: var(--accent); font-weight: 500; text-decoration: none; border-bottom: 1px solid currentColor; }
+.hints { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; font-size: 13px; }
+.hints dt { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding-top: 2px; }
+.hints dd { margin: 0; min-width: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { font: 500 14px var(--f-body); padding: 7px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; display: inline-flex; gap: 8px; align-items: baseline; }
+.chip:hover { border-color: var(--accent); }
+.chip:focus-visible, .filters button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chip .p { font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+.chip.top { border-color: var(--accent); }
+.chip.other { color: var(--other); }
+.chip.unsure { color: var(--muted); }
+.chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.chip[aria-pressed="true"] .p { color: var(--accent-ink); }
+.chip.other[aria-pressed="true"] { background: var(--other); border-color: var(--other); color: var(--accent-ink); }
+.airow { display: flex; justify-content: flex-end; border-top: 1px dashed var(--line); padding-top: 10px; }
+.chip.ai { font-size: 13px; padding: 4px 10px; color: var(--warn); }
+.chip.ai[aria-pressed="true"] { background: var(--warn); border-color: var(--warn); color: var(--surface); }
+.chip.unsure[aria-pressed="true"] { background: var(--muted); border-color: var(--muted); color: var(--bg); }
+select { font: 14px var(--f-body); padding: 7px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); max-width: 100%; }
+select.chosen { border-color: var(--accent); background: var(--accent-soft); }
+.saved { font-size: 12px; color: var(--muted); }
+.empty { color: var(--muted); padding: 24px 0; }
+@media (prefers-reduced-motion: reduce) { .track i { transition: none; } }
+</style>
+
+<header class="bar"><div class="wrap">
+  <h1>Validation des genres</h1>
+  <div class="progress"><span id="count">0 / 0</span><span class="track"><i id="fill"></i></span></div>
+  <div class="filters" role="group" aria-label="Filtrer">
+    <button id="f-todo" aria-pressed="true">À faire</button>
+    <button id="f-all" aria-pressed="false">Tous</button>
+  </div>
+</div></header>
+
+<main class="wrap">
+  <p class="intro">200 titres pris au hasard parmi ceux que Beatport ne connaît pas. Pour chacun : le genre proposé par le modèle et deux alternatives. Écoute si besoin, puis choisis la bonne case, « Pas électro » si le titre n'est pas de la musique électronique, ou « Je ne sais pas ». Les 44 titres sans pré-écoute sont en fin de liste : le lien YouTube les retrouve souvent, sinon réponds « Je ne sais pas ». Chaque réponse est enregistrée tout de suite ; tu peux revenir dessus.</p>
+  <p class="status" id="status" role="status"></p>
+  <div class="list" id="list"></div>
+</main>
+
+<script type="application/json" id="items">__ITEMS__</script>
+<script>
+const ITEMS = JSON.parse(document.getElementById("items").textContent);
+const GENRES = __GENRES__;
+const answers = {};
+const aiFlags = {};
+async function toggleAi(id) {
+  const on = !aiFlags[id];
+  if (on) aiFlags[id] = { at: new Date().toISOString() }; else delete aiFlags[id];
+  const old = document.querySelector('.card[data-id="' + id + '"]');
+  const it = ITEMS.find(x => x.id === id);
+  if (old && it) old.replaceWith(cardFor(it));
+  if (!db) return;
+  const ref = db.doc("ai_flags/" + id);
+  try {
+    if (on) await ref.set({ track_id: id, artist: it ? it.artist : null, title: it ? it.title : null, at: aiFlags[id].at });
+    else await ref.delete();
+  } catch (e) { document.getElementById("status").textContent = "Signalement IA non enregistré (" + (e && e.code || "erreur") + ")."; }
+}
+let filter = "todo";
+let db = null;
+
+const $ = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+function chip(label, pct, cls, pressed, onClick) {
+  const b = $("button", "chip " + (cls || ""));
+  b.type = "button";
+  b.append($("span", null, label));
+  if (pct != null) b.append($("span", "p", Math.round(pct * 100) + " %"));
+  b.setAttribute("aria-pressed", pressed ? "true" : "false");
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function cardFor(it) {
+  const a = answers[it.id];
+  const c = $("article", "card" + (a ? " answered" : ""));
+  c.dataset.id = it.id;
+  const head = $("div", "head");
+  const who = $("div", "who");
+  who.append($("span", "artist", it.artist || "Artiste inconnu"), document.createTextNode(" — "), $("span", "title", it.title || "Sans titre"));
+  head.append(who, $("span", "num", "#" + it.id));
+  c.append(head);
+
+  const meta = $("div", "meta");
+  if (it.album) meta.append($("span", null, "Album : " + it.album));
+  if (it.year) meta.append($("span", null, it.year));
+  if (it.bpm) meta.append($("span", null, Math.round(Number(it.bpm)) + " BPM"));
+  meta.append($("span", null, it.nsets ? "joué dans " + it.nsets + " set" + (it.nsets > 1 ? "s" : "") : "jamais vu en set"));
+  c.append(meta);
+
+  const links = $("div", "links");
+  const link = (label, href) => { const l = $("a", null, label); l.href = href; l.target = "_blank"; l.rel = "noopener"; links.append(l); };
+  if (it.has_preview) link("Écouter sur Diggy", "https://diggy-music.fr/catalog/" + it.id);
+  else links.append($("span", "nopreview", "Pas de pré-écoute"));
+  link("Chercher sur YouTube", "https://www.youtube.com/results?search_query=" + encodeURIComponent(((it.artist || "") + " " + (it.title || "")).trim()));
+  if (it.deezer_id && /^\d+$/.test(it.deezer_id)) link("Deezer", "https://www.deezer.com/track/" + it.deezer_id);
+  c.append(links);
+
+  const dl = $("dl", "hints");
+  const add = (k, v) => { dl.append($("dt", null, k), $("dd", null, v)); };
+  if ("deezer_genres" in it) add("Deezer (album)", it.deezer_genres && it.deezer_genres.length ? it.deezer_genres.join(", ") : "pas de genre");
+  add("Discogs",it.discogs ? [it.discogs.genres.join(", "), it.discogs.styles.join(", ")].filter(Boolean).join(" · ") : "rien trouvé");
+  add("Son", it.audio && it.audio.length ? it.audio.map(x => x.genre + " (" + x.votes + "/20)").join(", ") : "pas d'empreinte audio");
+  if (it.raw_genres) add("Genre stocké", it.raw_genres);
+  add("Appuis", "artiste " + it.support.artiste + " titres connus · sets " + it.support.sets + " titres voisins");
+  c.append(dl);
+
+  const chips = $("div", "chips");
+  it.model.forEach((m, i) => {
+    chips.append(chip(m.genre, m.p, i === 0 ? "top" : "", a && a.choice === "model" && a.genre === m.genre, () => save(it.id, { choice: "model", genre: m.genre, rank: i + 1 })));
+  });
+  const sel = $("select");
+  sel.id = "sel-" + it.id;
+  sel.setAttribute("aria-label", "Autre genre électronique");
+  sel.append(new Option("Autre genre…", ""));
+  GENRES.forEach(g => sel.append(new Option(g, g)));
+  if (a && a.choice === "other_genre") { sel.value = a.genre; sel.classList.add("chosen"); }
+  sel.addEventListener("change", () => { if (sel.value) save(it.id, { choice: "other_genre", genre: sel.value }); });
+  chips.append(sel);
+  chips.append(chip("Pas électro", null, "other", a && a.choice === "not_electronic", () => save(it.id, { choice: "not_electronic", genre: null })));
+  chips.append(chip("Je ne sais pas", null, "unsure", a && a.choice === "unsure", () => save(it.id, { choice: "unsure", genre: null })));
+  c.append(chips);
+  const aiRow = $("div", "airow");
+  const aiBtn = chip(aiFlags[it.id] ? "Signalé comme musique IA" : "Musique IA ?", null, "ai", !!aiFlags[it.id], () => toggleAi(it.id));
+  aiRow.append(aiBtn);
+  c.append(aiRow);
+  return c;
+}
+
+function render() {
+  const list = document.getElementById("list");
+  const shown = ITEMS.filter(it => filter === "all" || !answers[it.id]);
+  list.replaceChildren(...shown.map(cardFor));
+  if (!shown.length) list.append($("p", "empty", filter === "todo" ? "Tout est validé. Merci !" : "Aucun titre."));
+  const n = Object.keys(answers).length;
+  document.getElementById("count").textContent = n + " / " + ITEMS.length;
+  document.getElementById("fill").style.width = (n / ITEMS.length * 100) + "%";
+}
+
+const pending = {};
+async function save(id, body) {
+  const status = document.getElementById("status");
+  answers[id] = { ...body, at: new Date().toISOString() };
+  // keep the card in place while in "todo" view: re-render only this card
+  const old = document.querySelector('.card[data-id="' + id + '"]');
+  const it = ITEMS.find(x => x.id === id);
+  if (old && it) old.replaceWith(cardFor(it));
+  const n = Object.keys(answers).length;
+  document.getElementById("count").textContent = n + " / " + ITEMS.length;
+  document.getElementById("fill").style.width = (n / ITEMS.length * 100) + "%";
+  if (!db) { status.textContent = "Réponse gardée sur cette page seulement : l'enregistrement n'est pas disponible ici."; return; }
+  while (pending[id]) await pending[id];
+  pending[id] = db.doc("answers/" + id).set({ track_id: id, ...answers[id] })
+    .then(() => { status.textContent = ""; })
+    .catch(e => { status.textContent = "Échec de l'enregistrement (" + (e && e.code || "erreur") + "). Réessaie en recliquant."; })
+    .finally(() => { delete pending[id]; });
+}
+
+document.getElementById("f-todo").addEventListener("click", () => setFilter("todo"));
+document.getElementById("f-all").addEventListener("click", () => setFilter("all"));
+function setFilter(f) {
+  filter = f;
+  document.getElementById("f-todo").setAttribute("aria-pressed", f === "todo");
+  document.getElementById("f-all").setAttribute("aria-pressed", f === "all");
+  render();
+}
+
+render();
+const statusEl = document.getElementById("status");
+statusEl.textContent = "Chargement des réponses déjà enregistrées…";
+(async () => {
+  try { db = await (window.claude && window.claude.use ? window.claude.use("db") : null); } catch (e) { db = null; }
+  if (!db) { statusEl.textContent = "Connecte-toi à claude.ai pour que les réponses soient enregistrées."; return; }
+  let first = true;
+  const timer = setTimeout(() => { statusEl.textContent = "Les réponses enregistrées ne répondent pas encore ; tu peux continuer, elles s'enregistreront."; }, 10000);
+  db.collection("answers").onSnapshot(snap => {
+    let changed = false;
+    snap.docs.forEach(d => {
+      const v = d.data(); if (!v) return;
+      const id = Number(d.id);
+      if (!answers[id] || answers[id].at !== v.at) { answers[id] = { choice: v.choice, genre: v.genre, rank: v.rank, at: v.at }; changed = true; }
+    });
+    if (!snap.metadata.fromCache) { clearTimeout(timer); statusEl.textContent = ""; }
+    if (first || changed) { first = false; if (!document.activeElement || document.activeElement.tagName !== "SELECT") render(); }
+  }, err => { clearTimeout(timer); statusEl.textContent = "Lecture des réponses impossible (" + (err && err.code || "erreur") + ")."; });
+  db.collection("ai_flags").onSnapshot(snap => {
+    let changed = false;
+    const seen = new Set();
+    snap.docs.forEach(d => { const id = Number(d.id); seen.add(id); if (!aiFlags[id]) { aiFlags[id] = { at: (d.data() || {}).at }; changed = true; } });
+    Object.keys(aiFlags).forEach(k => { if (!seen.has(Number(k)) && !snap.metadata.hasPendingWrites && !snap.metadata.fromCache) { delete aiFlags[k]; changed = true; } });
+    if (changed && (!document.activeElement || document.activeElement.tagName !== "SELECT")) render();
+  });
+})();
+</script>

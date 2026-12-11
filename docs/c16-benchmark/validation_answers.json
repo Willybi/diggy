@@ -1,0 +1,2267 @@
+{
+ "answers": [
+  {
+   "catalog_id": 1008731,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Electronica",
+   "rank": null
+  },
+  {
+   "catalog_id": 1011710,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 3
+  },
+  {
+   "catalog_id": 1017482,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Rock",
+   "rank": null
+  },
+  {
+   "catalog_id": 1029245,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Brazilian Funk",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1031882,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 103291,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1050725,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1051497,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1054649,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 2
+  },
+  {
+   "catalog_id": 1056342,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 3
+  },
+  {
+   "catalog_id": 1059066,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1061676,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1062033,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1070460,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Electronica",
+   "rank": null
+  },
+  {
+   "catalog_id": 1075308,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 1
+  },
+  {
+   "catalog_id": 107713,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1095711,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1103842,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1104059,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Nu Disco / Disco",
+   "rank": null
+  },
+  {
+   "catalog_id": 1105438,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Latin",
+   "rank": null
+  },
+  {
+   "catalog_id": 1108419,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1111516,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1113737,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1115717,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1116526,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1118876,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1124900,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hard Dance / Hardcore / Neo Rave",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1127640,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 3
+  },
+  {
+   "catalog_id": 1127957,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 1128303,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Dance / Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1130581,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1137916,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1139516,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 114848,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Breaks / Breakbeat / UK Bass",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1149467,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1155385,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Drum & Bass",
+   "rank": null
+  },
+  {
+   "catalog_id": 1161024,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 116494,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1180602,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1185118,
+   "lot": 1,
+   "choice": "model",
+   "genre": "UK Garage / Bassline",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1185770,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Latin",
+   "rank": null
+  },
+  {
+   "catalog_id": 1189743,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1191528,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Techno (Peak Time / Driving)",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1191838,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1195833,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Brazilian Funk",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1196510,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1197065,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Nu Disco / Disco",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1200071,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Techno (Raw / Deep / Hypnotic)",
+   "rank": 2
+  },
+  {
+   "catalog_id": 120191,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Deep House",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1202579,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1202731,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Jackin House",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1203326,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Indie Dance",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1205932,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Trance (Raw / Deep / Hypnotic)",
+   "rank": null
+  },
+  {
+   "catalog_id": 1207536,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1213995,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1216743,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Pop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1220080,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1225421,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "African",
+   "rank": null
+  },
+  {
+   "catalog_id": 1230156,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Nu Disco / Disco",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1231955,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 126464,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Dance / Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1273359,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Ambient / Experimental",
+   "rank": null
+  },
+  {
+   "catalog_id": 1274406,
+   "lot": 1,
+   "choice": "model",
+   "genre": "R&B",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1275413,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1303779,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1303856,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 1304369,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Trap / Future Bass",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1311653,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Brazilian Funk",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1313619,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1326254,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "African",
+   "rank": null
+  },
+  {
+   "catalog_id": 1338629,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hard Techno",
+   "rank": 3
+  },
+  {
+   "catalog_id": 1339581,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Techno (Raw / Deep / Hypnotic)",
+   "rank": 1
+  },
+  {
+   "catalog_id": 134004,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Dance / Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1341195,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1342772,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1347557,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Dance / Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1348069,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1354511,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 135554,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Dance / Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1359467,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1363900,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1370032,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Techno (Raw / Deep / Hypnotic)",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1370195,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1370590,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1371172,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1371473,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Rock",
+   "rank": null
+  },
+  {
+   "catalog_id": 141176,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 157879,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Latin",
+   "rank": 2
+  },
+  {
+   "catalog_id": 165520,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 1
+  },
+  {
+   "catalog_id": 18711,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 187168,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 192353,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 199113,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 248163,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 248584,
+   "lot": 1,
+   "choice": "model",
+   "genre": "House",
+   "rank": 1
+  },
+  {
+   "catalog_id": 260143,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Electronica",
+   "rank": null
+  },
+  {
+   "catalog_id": 283726,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 2921,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Trance (Main Floor)",
+   "rank": 1
+  },
+  {
+   "catalog_id": 305972,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 310484,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 312023,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 31842,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 320950,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Progressive House",
+   "rank": 1
+  },
+  {
+   "catalog_id": 323779,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Electronica",
+   "rank": null
+  },
+  {
+   "catalog_id": 331321,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 331567,
+   "lot": 1,
+   "choice": "model",
+   "genre": "House",
+   "rank": 1
+  },
+  {
+   "catalog_id": 371623,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Electronica",
+   "rank": null
+  },
+  {
+   "catalog_id": 387362,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Dance / Pop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 392027,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 450089,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 453306,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 483007,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 509712,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Bass / Club",
+   "rank": 1
+  },
+  {
+   "catalog_id": 523168,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 2
+  },
+  {
+   "catalog_id": 533112,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 554949,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 566500,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Techno (Peak Time / Driving)",
+   "rank": 1
+  },
+  {
+   "catalog_id": 569508,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 571182,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 581478,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 582865,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 584497,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 613933,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 619460,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 623344,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Country",
+   "rank": 1
+  },
+  {
+   "catalog_id": 62358,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hard Dance / Hardcore / Neo Rave",
+   "rank": 1
+  },
+  {
+   "catalog_id": 637810,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 638863,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Brazilian Funk",
+   "rank": 1
+  },
+  {
+   "catalog_id": 641771,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 647309,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 654164,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Trance (Raw / Deep / Hypnotic)",
+   "rank": null
+  },
+  {
+   "catalog_id": 654784,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Drum & Bass",
+   "rank": 1
+  },
+  {
+   "catalog_id": 666172,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 666781,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 671419,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Dance / Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 677844,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 683384,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 687813,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 688139,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 694043,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 3
+  },
+  {
+   "catalog_id": 695961,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Nu Disco / Disco",
+   "rank": 3
+  },
+  {
+   "catalog_id": 696465,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 700808,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 703119,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 704377,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 707911,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 713596,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 718607,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 71902,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Ambient / Experimental",
+   "rank": 3
+  },
+  {
+   "catalog_id": 71966,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 1
+  },
+  {
+   "catalog_id": 736474,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Caribbean",
+   "rank": null
+  },
+  {
+   "catalog_id": 736829,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 744366,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 74450,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Electronica",
+   "rank": null
+  },
+  {
+   "catalog_id": 744674,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 747493,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Dance / Pop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 757101,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 2
+  },
+  {
+   "catalog_id": 759068,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 1
+  },
+  {
+   "catalog_id": 762408,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 768085,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 768127,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 1
+  },
+  {
+   "catalog_id": 774428,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Rock",
+   "rank": null
+  },
+  {
+   "catalog_id": 774583,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 784912,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 785165,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 794024,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 798734,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Techno (Raw / Deep / Hypnotic)",
+   "rank": 2
+  },
+  {
+   "catalog_id": 805078,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 805756,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 806142,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 810573,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Latin",
+   "rank": 2
+  },
+  {
+   "catalog_id": 815419,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 820279,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 823675,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Electronica",
+   "rank": null
+  },
+  {
+   "catalog_id": 826804,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Dance / Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 828899,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Brazilian Funk",
+   "rank": 2
+  },
+  {
+   "catalog_id": 837802,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Techno (Peak Time / Driving)",
+   "rank": 1
+  },
+  {
+   "catalog_id": 843912,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 852615,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Caribbean",
+   "rank": 1
+  },
+  {
+   "catalog_id": 853316,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 858043,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 864893,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 865450,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 872766,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 882373,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Brazilian Funk",
+   "rank": 1
+  },
+  {
+   "catalog_id": 882893,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 900977,
+   "lot": 1,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 905934,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 912647,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Dance / Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 947952,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Dance / Pop",
+   "rank": null
+  },
+  {
+   "catalog_id": 953856,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Latin",
+   "rank": 1
+  },
+  {
+   "catalog_id": 956789,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 957580,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Pop",
+   "rank": null
+  },
+  {
+   "catalog_id": 963263,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 96798,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 971696,
+   "lot": 1,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 971871,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Brazilian Funk",
+   "rank": 1
+  },
+  {
+   "catalog_id": 981117,
+   "lot": 1,
+   "choice": "other_genre",
+   "genre": "Rock",
+   "rank": null
+  },
+  {
+   "catalog_id": 991272,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 3
+  },
+  {
+   "catalog_id": 992799,
+   "lot": 1,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1003845,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1005082,
+   "lot": 2,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1011666,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Latin",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1019610,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 3
+  },
+  {
+   "catalog_id": 1020750,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1031525,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1031660,
+   "lot": 2,
+   "choice": "model",
+   "genre": "UK Garage / Bassline",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1033836,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Dance / Pop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 104306,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1045988,
+   "lot": 2,
+   "choice": "model",
+   "genre": "R&B",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1046999,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Melodic House & Techno",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1053856,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1057251,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1066220,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1075288,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1077232,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1081835,
+   "lot": 2,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1082355,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1098563,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1098607,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1098838,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1104967,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1111894,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "R&B",
+   "rank": null
+  },
+  {
+   "catalog_id": 1115553,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 1120240,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Hip-Hop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 113078,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Deep House",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1146722,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1162612,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Brazilian Funk",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1166180,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Brazilian Funk",
+   "rank": 1
+  },
+  {
+   "catalog_id": 116971,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1173304,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 2
+  },
+  {
+   "catalog_id": 1184989,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Latin",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1198649,
+   "lot": 2,
+   "choice": "model",
+   "genre": "House",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1198670,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 121021,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Afro House",
+   "rank": null
+  },
+  {
+   "catalog_id": 1210326,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Latin",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1219373,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1223987,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "African",
+   "rank": null
+  },
+  {
+   "catalog_id": 1228520,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1231327,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1231692,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Brazilian Funk",
+   "rank": null
+  },
+  {
+   "catalog_id": 1265970,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 126826,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1290933,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1315098,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 1321479,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1325413,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 1332225,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Electronica",
+   "rank": null
+  },
+  {
+   "catalog_id": 1341355,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Melodic House & Techno",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1350531,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Electronica",
+   "rank": null
+  },
+  {
+   "catalog_id": 1351269,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Techno (Raw / Deep / Hypnotic)",
+   "rank": 1
+  },
+  {
+   "catalog_id": 1359634,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 151783,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 157395,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 177885,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Deep House",
+   "rank": null
+  },
+  {
+   "catalog_id": 213332,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Dance / Pop",
+   "rank": 3
+  },
+  {
+   "catalog_id": 214221,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Deep House",
+   "rank": 1
+  },
+  {
+   "catalog_id": 225189,
+   "lot": 2,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 229837,
+   "lot": 2,
+   "choice": "unsure",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 233523,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 240491,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 1
+  },
+  {
+   "catalog_id": 243472,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 2
+  },
+  {
+   "catalog_id": 246932,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 246990,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Electronica",
+   "rank": null
+  },
+  {
+   "catalog_id": 280068,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 291124,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 2
+  },
+  {
+   "catalog_id": 301326,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Latin",
+   "rank": 1
+  },
+  {
+   "catalog_id": 333902,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 34079,
+   "lot": 2,
+   "choice": "model",
+   "genre": "House",
+   "rank": 3
+  },
+  {
+   "catalog_id": 347106,
+   "lot": 2,
+   "choice": "model",
+   "genre": "R&B",
+   "rank": 1
+  },
+  {
+   "catalog_id": 378921,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 460691,
+   "lot": 2,
+   "choice": "model",
+   "genre": "House",
+   "rank": 3
+  },
+  {
+   "catalog_id": 46112,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Hard Dance / Hardcore / Neo Rave",
+   "rank": null
+  },
+  {
+   "catalog_id": 535445,
+   "lot": 2,
+   "choice": "model",
+   "genre": "House",
+   "rank": 1
+  },
+  {
+   "catalog_id": 542570,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 2
+  },
+  {
+   "catalog_id": 58097,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 605753,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Nu Disco / Disco",
+   "rank": 1
+  },
+  {
+   "catalog_id": 61356,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Nu Disco / Disco",
+   "rank": 3
+  },
+  {
+   "catalog_id": 629331,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 636757,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 1
+  },
+  {
+   "catalog_id": 647047,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Latin",
+   "rank": 1
+  },
+  {
+   "catalog_id": 660115,
+   "lot": 2,
+   "choice": "model",
+   "genre": "R&B",
+   "rank": 3
+  },
+  {
+   "catalog_id": 662861,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Caribbean",
+   "rank": 1
+  },
+  {
+   "catalog_id": 673508,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Afro House",
+   "rank": 1
+  },
+  {
+   "catalog_id": 674210,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electro (Classic / Detroit / Modern)",
+   "rank": 2
+  },
+  {
+   "catalog_id": 683173,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 710707,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 710965,
+   "lot": 2,
+   "choice": "model",
+   "genre": "African",
+   "rank": 1
+  },
+  {
+   "catalog_id": 710981,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 721866,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 747957,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Dance / Pop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 750103,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 765802,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Organic House",
+   "rank": 2
+  },
+  {
+   "catalog_id": 769631,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 770093,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 790500,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 794186,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Brazilian Funk",
+   "rank": 1
+  },
+  {
+   "catalog_id": 795535,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Caribbean",
+   "rank": 1
+  },
+  {
+   "catalog_id": 800418,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 80744,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 1
+  },
+  {
+   "catalog_id": 814413,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Brazilian Funk",
+   "rank": 1
+  },
+  {
+   "catalog_id": 826046,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 835001,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 854340,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Organic House",
+   "rank": 1
+  },
+  {
+   "catalog_id": 875888,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 2
+  },
+  {
+   "catalog_id": 88187,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electro (Classic / Detroit / Modern)",
+   "rank": 2
+  },
+  {
+   "catalog_id": 89715,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Pop",
+   "rank": null
+  },
+  {
+   "catalog_id": 906807,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 907715,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 915708,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Latin",
+   "rank": 2
+  },
+  {
+   "catalog_id": 917213,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 924352,
+   "lot": 2,
+   "choice": "other_genre",
+   "genre": "Hip-Hop",
+   "rank": null
+  },
+  {
+   "catalog_id": 93517,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Electronica",
+   "rank": 3
+  },
+  {
+   "catalog_id": 958913,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 964657,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 965132,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 1
+  },
+  {
+   "catalog_id": 97525,
+   "lot": 2,
+   "choice": "not_electronic",
+   "genre": null,
+   "rank": null
+  },
+  {
+   "catalog_id": 986660,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Pop",
+   "rank": 1
+  },
+  {
+   "catalog_id": 991752,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Hard Dance / Hardcore / Neo Rave",
+   "rank": 3
+  },
+  {
+   "catalog_id": 997982,
+   "lot": 2,
+   "choice": "model",
+   "genre": "Rock",
+   "rank": 3
+  }
+ ],
+ "ai_flagged": [
+  1275413,
+  1303779,
+  905934,
+  805756,
+  1195833,
+  757101,
+  1370195,
+  1077232,
+  1104967,
+  1162612,
+  1166180,
+  1219373,
+  1231692,
+  1325413,
+  747957,
+  814413,
+  917213,
+  924352,
+  964657,
+  986660
+ ],
+ "note": "Vérité terrain William 2026-12-11 sur des titres SANS beatport_id. choice: model (une des 3 propositions) | other_genre | not_electronic | unsure."
+}
