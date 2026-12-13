@@ -26,6 +26,7 @@ from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 
 from services.catalog_service import catalog_visible, catalog_visible_sql
+from services.genre_canonical_service import hides_other, not_other
 from services.genre_service import (
     ALL_PILLARS,
     ensure_pillar_cache,
@@ -187,7 +188,16 @@ async def list_artists(
     followed: bool = False,
     genre: str | None = None,
     dormant: bool = False,
+    genre_family: list[str] | None = None,
+    include_other: bool = True,
 ) -> dict:
+    """Artist listing. C16: ``genre_family`` filters on the artist's dominant
+    canonical family (``artists.genre_family``) and ``include_other=False`` (the
+    public route default) hides the « mostly Autre » artists — never a mixed /
+    unclassified one (NULL). Both drive the rows, ``total`` AND ``pillarCounts``.
+    The admin link panel (``no_deezer``) never applies the default « Autre »
+    exclusion (admin work list, not a discovery list); an explicit
+    ``genre_family`` still filters it."""
     from models import (
         Artist,
         ArtistFlag,
@@ -276,6 +286,7 @@ async def list_artists(
             nb_lib_col.label("nb_lib"),
             nb_liked_col.label("nb_liked"),
             following_col,
+            Artist.genre_family,
         )
         .outerjoin(stats_sub, Artist.id == stats_sub.c.artist_id)
         .outerjoin(liked_sub, Artist.id == liked_sub.c.artist_id)
@@ -291,6 +302,15 @@ async def list_artists(
     not_hidden = Artist.hidden_reason.is_(None)
     base_query = base_query.where(not_hidden)
     id_filter_query = select(Artist.id).where(not_hidden)
+    # C16 dominant canonical family (rows + total + pillar counts).
+    if genre_family:
+        family_match = Artist.genre_family.in_(genre_family)
+        base_query = base_query.where(family_match)
+        id_filter_query = id_filter_query.where(family_match)
+    if not no_deezer and hides_other(genre_family, include_other):
+        family_ok = not_other(Artist.genre_family)
+        base_query = base_query.where(family_ok)
+        id_filter_query = id_filter_query.where(family_ok)
     if ids:
         id_list = [int(i) for i in ids.split(",") if i.strip().isdigit()]
         if not id_list:
@@ -530,6 +550,7 @@ async def list_artists(
                 "nb_lib": row.nb_lib,
                 "nb_liked": row.nb_liked,
                 "following": bool(row.following),
+                "genre_family": row.genre_family,
                 "genres": [
                     {"name": g, "pillar": genre_pillar(g)[0], "depth": genre_pillar(g)[1]}
                     for g in _artist_genres(row.id)
@@ -768,6 +789,7 @@ async def get_detail(
             "nb_sets": len(sets),
         },
         following=following,
+        genre_family=artist.genre_family,
     )
 
 
@@ -1086,7 +1108,12 @@ async def enrich_single_beatport(
     if force_genre:
         entry.genres = []
 
-    changed = enrich_from_beatport(entry, bp_track)
+    # C16 — no sync session on this path: load the genre taxonomy beforehand so
+    # the canonical Beatport genre is written too (cached per process).
+    from workers.genre_taxonomy import load_taxonomy_map
+
+    taxonomy = await db.run_sync(load_taxonomy_map)
+    changed = enrich_from_beatport(entry, bp_track, taxonomy=taxonomy)
     if force_genre or changed:
         await db.commit()
 

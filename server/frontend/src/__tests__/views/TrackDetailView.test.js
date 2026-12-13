@@ -106,7 +106,7 @@ function makeContent(n) {
   }))
 }
 
-async function mountView(track, similar = [], content = []) {
+async function mountView(track, similar = [], content = [], { realAdminCard = false } = {}) {
   apiMock.get.mockImplementation((url) => {
     if (url === '/api/catalog/1') {
       return track ? Promise.resolve({ data: track }) : Promise.reject(new Error('404'))
@@ -126,7 +126,9 @@ async function mountView(track, similar = [], content = []) {
         // Stubbed: the real button reads the Pinia overlay store at setup.
         BeatportPlayButton: true,
         LikeDislike: true,
-        AdminCard: true,
+        AdminCard: !realAdminCard,
+        // C16 L12 — the editor fetches the taxonomy on mount; tested on its own.
+        TrackGenreAdmin: true,
         // The collection dropdown is <Teleport>ed to <body>; stub Teleport so it
         // renders in place and the `.coll-dd-*` selectors resolve in the wrapper.
         teleport: true,
@@ -417,5 +419,82 @@ describe('TrackDetailView', () => {
     const added = wrapper.findAll('.coll-dd-item').find((b) => b.text().includes('Peak Time'))
     expect(added).toBeTruthy()
     expect(added.find('.coll-dd-check').exists()).toBe(true)
+  })
+
+  // ── C16 L12 — canonical genre in the hero + admin tools gating ──
+  describe('canonical genre', () => {
+    it('shows « genre › sous-genre » in full with no « estimé » for Beatport', async () => {
+      const wrapper = await mountView(
+        makeTrack({
+          genre_family: 'house',
+          genre: { id: 12, name: 'Tech House' },
+          sub_genre: { id: 13, name: 'Minimal Tech' },
+          genre_source: 'beatport',
+        }),
+      )
+      const row = wrapper.find('[data-test="canonical-genre"]')
+      expect(row.find('.genre-tag .lbl').text()).toBe('Tech House › Minimal Tech')
+      expect(row.find('.stat-est').exists()).toBe(false)
+      expect(row.find('.genre-none').exists()).toBe(false)
+    })
+
+    it('shows the family alone with « estimé » for a model genre', async () => {
+      const wrapper = await mountView(
+        makeTrack({ genre_family: 'techno', genre_source: 'model', genre_confidence: 0.82 }),
+      )
+      const row = wrapper.find('[data-test="canonical-genre"]')
+      expect(row.find('.genre-tag .lbl').text()).toBe('Techno')
+      expect(row.find('.stat-est').text()).toBe('estimé')
+    })
+
+    it('shows a grey « Autre · détail »', async () => {
+      const wrapper = await mountView(
+        makeTrack({ genre_family: 'other', genre_detail: 'Jazz', genre_source: 'admin' }),
+      )
+      const tag = wrapper.find('[data-test="canonical-genre"] .genre-tag')
+      expect(tag.text()).toBe('Autre · Jazz')
+      expect(tag.classes()).toContain('genre-tag--other')
+    })
+
+    it('shows « Non classé » when no canonical field, raw tags kept', async () => {
+      const wrapper = await mountView(
+        makeTrack({ genres: [{ name: 'Deep House', pillar: 'house', depth: 1 }] }),
+      )
+      const row = wrapper.find('[data-test="canonical-genre"]')
+      expect(row.find('.genre-tag').exists()).toBe(false)
+      expect(row.find('.genre-none').text()).toBe('Non classé')
+      // Raw genre tags still rendered next to it (signal).
+      expect(wrapper.findAll('.hero-tags .tag-link')).toHaveLength(1)
+    })
+
+    it('renders no admin genre tools for a non-admin user', async () => {
+      authMock.user = { is_admin: false }
+      const wrapper = await mountView(makeTrack(), [], [], { realAdminCard: true })
+      expect(wrapper.find('.admin-card').exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'TrackGenreAdmin' }).exists()).toBe(false)
+    })
+
+    it('mounts the admin genre tools for an admin and merges their response', async () => {
+      authMock.user = { is_admin: true }
+      const wrapper = await mountView(makeTrack(), [], [], { realAdminCard: true })
+      const editor = wrapper.findComponent({ name: 'TrackGenreAdmin' })
+      expect(editor.exists()).toBe(true)
+
+      editor.vm.$emit('updated', {
+        catalog_id: 1,
+        genre: { id: 20, name: 'Techno (Raw)' },
+        sub_genre: null,
+        genre_family: 'techno',
+        genre_detail: null,
+        genre_source: 'admin',
+        genre_confidence: null,
+        genre_forced: false,
+        ai_flagged_at: null,
+      })
+      await flushPromises()
+      expect(wrapper.find('[data-test="canonical-genre"] .genre-tag .lbl').text()).toBe(
+        'Techno (Raw)',
+      )
+    })
   })
 })

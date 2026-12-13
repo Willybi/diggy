@@ -347,8 +347,10 @@
         </div>
       </div>
 
-      <h3 class="ds-h3 mono">StyleMultiSelect · groupé par pilier, ring accent en sélection</h3>
-      <StyleMultiSelect v-model="fltDemo.styles" :options="demoGenreOptions" />
+      <h3 class="ds-h3 mono">GenreFamilyFilter · familles seules (Sets / Artistes)</h3>
+      <GenreFamilyFilter v-model="fltGenreDemo" families-only />
+      <h3 class="ds-h3 mono">GenreFamilyFilter · « Autre » seul (Playlists)</h3>
+      <GenreFamilyFilter v-model="fltGenreDemo" other-only />
 
       <h3 class="ds-h3 mono">ArtistTypeAhead · chips + recherche serveur (dropdown live)</h3>
       <div class="comp-row comp-row--fields">
@@ -431,8 +433,8 @@
               <SegmentedFilter v-model="fltDemo.inlib" :options="demoInLibOptions" />
             </div>
             <div class="flt-field flt-field--4">
-              <span class="flt-label">Styles</span>
-              <StyleMultiSelect v-model="fltDemo.styles" :options="demoGenreOptions" />
+              <span class="flt-label">Genre</span>
+              <GenreFamilyFilter v-model="fltGenreDemo" families-only />
             </div>
             <div class="flt-field">
               <span class="flt-label">Artiste</span>
@@ -470,8 +472,8 @@
           <SegmentedFilter v-model="fltDemo.inlib" :options="demoInLibOptions" variant="drawer" />
         </div>
         <div class="flt-field">
-          <span class="flt-label">Styles</span>
-          <StyleMultiSelect v-model="fltDemo.styles" :options="demoGenreOptions" variant="drawer" />
+          <span class="flt-label">Genre</span>
+          <GenreFamilyFilter v-model="fltGenreDemo" families-only variant="drawer" />
         </div>
         <div class="flt-field">
           <span class="flt-label">Extrait audio</span>
@@ -501,7 +503,8 @@ import FilterDrawer from '../components/filters/FilterDrawer.vue'
 import SearchInput from '../components/filters/SearchInput.vue'
 import RangeSlider from '../components/filters/RangeSlider.vue'
 import CamelotSelect from '../components/filters/CamelotSelect.vue'
-import StyleMultiSelect from '../components/filters/StyleMultiSelect.vue'
+import GenreFamilyFilter from '../components/filters/GenreFamilyFilter.vue'
+import { defaultGenreFilter } from '../components/filters/genreFamily.js'
 import ArtistTypeAhead from '../components/filters/ArtistTypeAhead.vue'
 import SegmentedFilter from '../components/filters/SegmentedFilter.vue'
 import ToggleChip from '../components/filters/ToggleChip.vue'
@@ -699,19 +702,6 @@ const demoSortOptions = [
   { value: 'duration', label: 'Durée' },
   { value: 'release', label: 'Date de sortie' },
 ]
-const demoGenreOptions = [
-  { name: 'House', count: 4120, pillar: 'house', depth: 0 },
-  { name: 'Tech House', count: 1284, pillar: 'house', depth: 1 },
-  { name: 'Deep House', count: 940, pillar: 'house', depth: 1 },
-  { name: 'Techno', count: 3860, pillar: 'techno', depth: 0 },
-  { name: 'Hard Techno', count: 720, pillar: 'techno', depth: 1 },
-  { name: 'Trance', count: 1520, pillar: 'trance', depth: 0 },
-  { name: 'Psytrance', count: 410, pillar: 'trance', depth: 1 },
-  { name: 'Drum & Bass', count: 980, pillar: 'dnb', depth: 0 },
-  { name: 'Hardcore', count: 310, pillar: 'hardcore', depth: 0 },
-  { name: 'Hardstyle', count: 260, pillar: 'harddance', depth: 1 },
-  { name: 'Ambient', count: 240, pillar: 'autres', depth: 0 },
-]
 const demoCriteria = [
   { key: 'q', type: 'text', label: 'Recherche', chip: false },
   { key: 'bpm', type: 'range', label: 'BPM', min: 60, max: 200 },
@@ -742,6 +732,7 @@ const fltDemo = ref({
   preview: true,
   label: '',
 })
+const fltGenreDemo = ref(defaultGenreFilter())
 const fltSort = ref('recent')
 const fltPanelOpen = ref(true)
 const fltDrawerOpen = ref(false)

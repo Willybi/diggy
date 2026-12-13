@@ -7,7 +7,7 @@
  * Criterion shape:
  *   {
  *     key: 'bpm',            // flat-state key (defaults to the query param name)
- *     type: 'range' | 'multi' | 'segment' | 'toggle' | 'text',
+ *     type: 'range' | 'multi' | 'segment' | 'toggle' | 'text' | 'custom',
  *     label: 'BPM',          // chip label (rendered uppercase)
  *     // range:   min, max (full range = inactive criterion)
  *     // multi:   chipPerValue (true → one chip per value: styles, artistes),
@@ -15,6 +15,11 @@
  *     //          format(value) → display label (objects default to .name)
  *     // segment: options: [{ value, label }] — value null = « Tous » (inactive)
  *     // toggle:  valueLabel (chip value text, defaults to label)
+ *     // custom:  composite value owned by the criterion — default() → value,
+ *     //          isActive(value), chipValue(value) → ONE summary chip text,
+ *     //          count(value) (badge, defaults to 1); usually multi-param in the
+ *     //          URL (params + serialize/deserialize, see useFilterState) —
+ *     //          e.g. the C16 family → genre filter (genreFamily.js)
  *     chip: false,           // opt-out: never a chip, never counted in the badge
  *                            // (e.g. the bar's own search input — the field IS
  *                            //  its own state display)
@@ -23,6 +28,7 @@
 
 /** Default value per type — the "criterion absent" state (absent query param). */
 export function defaultValue(criterion) {
+  if (criterion.type === 'custom') return criterion.default()
   switch (criterion.type) {
     case 'range':
       return [criterion.min, criterion.max]
@@ -51,6 +57,8 @@ export function isActive(criterion, value) {
       return value === true
     case 'text':
       return typeof value === 'string' && value.trim() !== ''
+    case 'custom':
+      return !!criterion.isActive(value)
     default:
       return false
   }
@@ -66,7 +74,9 @@ export function countActive(criteria, state) {
     if (c.chip === false) continue
     const value = state[c.key]
     if (!isActive(c, value)) continue
-    n += c.type === 'multi' ? value.length : 1
+    if (c.type === 'multi') n += value.length
+    else if (c.type === 'custom' && c.count) n += c.count(value)
+    else n += 1
   }
   return n
 }
@@ -139,6 +149,9 @@ export function buildChips(criteria, state) {
         break
       case 'text':
         chips.push({ id: c.key, key: c.key, label: c.label, value: String(value).trim() })
+        break
+      case 'custom':
+        chips.push({ id: c.key, key: c.key, label: c.label, value: c.chipValue(value) })
         break
     }
   }

@@ -367,4 +367,51 @@ describe('TrackCard', () => {
     expect(wrapper.find('.tk-dur').text()).toBe('—')
     expect(wrapper.find('.tk-play').exists()).toBe(false)
   })
+  // ── C16 canonical genre ────────────────────────────────────────────────────
+
+  it('shows a compact canonical genre tag beside the artists (genre / sub-genre)', () => {
+    const wrapper = mount(TrackCard, {
+      props: {
+        showArtist: true,
+        track: makeTrack({
+          genre_family: 'house',
+          genre: { id: 12, name: 'Tech House' },
+          sub_genre: { id: 13, name: 'Minimal Tech' },
+        }),
+      },
+    })
+    const meta = wrapper.find('.tk-meta')
+    expect(meta.find('.genre-tag--compact .lbl').text()).toBe('Minimal Tech')
+    expect(meta.find('.tk-artist').text()).toBe('deadmau5')
+
+    const genreOnly = mount(TrackCard, {
+      props: {
+        track: makeTrack({ genre_family: 'techno', genre: { id: 20, name: 'Techno (Raw)' } }),
+      },
+    })
+    expect(genreOnly.find('.genre-tag .lbl').text()).toBe('Techno (Raw)')
+  })
+
+  it('shows the family alone and the « Autre · detail » badge', () => {
+    const fam = mount(TrackCard, { props: { track: makeTrack({ genre_family: 'bass' }) } })
+    expect(fam.find('.genre-tag .lbl').text()).toBe('Bass')
+    const other = mount(TrackCard, {
+      props: { track: makeTrack({ genre_family: 'other', genre_detail: 'Jazz' }) },
+    })
+    expect(other.find('.genre-tag .lbl').text()).toBe('Autre · Jazz')
+  })
+
+  it('renders exactly as before for an unclassified track (no tag, plain artist line)', () => {
+    const wrapper = mount(TrackCard, { props: { showArtist: true, track: makeTrack() } })
+    expect(wrapper.find('.genre-tag').exists()).toBe(false)
+    expect(wrapper.find('.tk-meta').exists()).toBe(false)
+    expect(wrapper.find('.tk-artist').text()).toBe('deadmau5')
+  })
+
+  it('never shows the tag on a special (id/unresolved) row', () => {
+    const wrapper = mount(TrackCard, {
+      props: { state: 'unresolved', track: makeTrack({ genre_family: 'house' }) },
+    })
+    expect(wrapper.find('.genre-tag').exists()).toBe(false)
+  })
 })

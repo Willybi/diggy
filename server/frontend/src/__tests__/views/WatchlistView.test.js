@@ -76,8 +76,16 @@ function installApiMock() {
 }
 
 // Only the browse endpoint, in call order — the opinions/status calls hit other URLs.
+// The head base-count call (limit:1) hits the same URL: filtered out here.
 function browseCalls() {
-  return apiMock.get.mock.calls.filter(([url]) => url === '/api/watchlist/browse')
+  return apiMock.get.mock.calls.filter(
+    ([url, cfg]) => url === '/api/watchlist/browse' && cfg?.params?.limit !== 1,
+  )
+}
+function baseCountCalls() {
+  return apiMock.get.mock.calls.filter(
+    ([url, cfg]) => url === '/api/watchlist/browse' && cfg?.params?.limit === 1,
+  )
 }
 function lastBrowseParams() {
   const calls = browseCalls()
@@ -369,5 +377,116 @@ describe('WatchlistView', () => {
 
     expect(wrapper.find('.pl-row--skel').exists()).toBe(false)
     expect(wrapper.findAll('.pl-row:not(.pl-row--skel)')).toHaveLength(2)
+  })
+
+  describe('C16 « Autre » filter (browse only knows include_other)', () => {
+    function otherInput(wrapper) {
+      return wrapper.find('.pl-filter-row input[data-family="other"]')
+    }
+
+    it('exposes the « Autre » box alone (no family box the API could not honour)', async () => {
+      const wrapper = await mountView()
+      const keys = wrapper
+        .findAll('.pl-filter-row input[data-family]')
+        .map((i) => i.attributes('data-family'))
+      expect(keys).toEqual(['other'])
+      expect(otherInput(wrapper).element.checked).toBe(false)
+    })
+
+    it('sends no include_other by default', async () => {
+      await mountView()
+      expect(lastBrowseParams().include_other).toBeUndefined()
+    })
+
+    it('« Autre » checked → include_other=true + other=1 in the URL; unchecked → back to default', async () => {
+      const wrapper = await mountView()
+      await otherInput(wrapper).setValue(true)
+      await flushPromises()
+      expect(lastBrowseParams().include_other).toBe(true)
+      expect(routerReplace).toHaveBeenLastCalledWith({ query: { other: '1' } })
+
+      await otherInput(wrapper).setValue(false)
+      await flushPromises()
+      expect(lastBrowseParams().include_other).toBeUndefined()
+    })
+
+    it('keeps the contextual ?genre= chip, combined with « Autre » (list + one-shot)', async () => {
+      routeState.route.query = { genre: 'Tech House', other: '1' }
+      const wrapper = await mountView()
+      expect(wrapper.find('.pl-filter-row').text()).toContain('Tech House')
+      expect(otherInput(wrapper).element.checked).toBe(true)
+      expect(lastBrowseParams()).toMatchObject({ genres: 'Tech House', include_other: true })
+
+      await clickSeg(wrapper, 'Liked')
+      await flushPromises()
+      expect(lastBrowseParams()).toMatchObject({
+        ids: '1,3',
+        genres: 'Tech House',
+        include_other: true,
+      })
+
+      // Removing the chip keeps « Autre ».
+      await wrapper.find('.pl-filter-row .fchip-x').trigger('click')
+      await flushPromises()
+      expect(lastBrowseParams().genres).toBeUndefined()
+      expect(lastBrowseParams().include_other).toBe(true)
+    })
+
+    it('avis head: base count includes « Autre » (one limit=1 call, none when captured for free)', async () => {
+      // Server truth: 2 playlists without « Autre », 3 with it.
+      apiMock.get.mockImplementation((url, cfg) => {
+        if (url === '/api/opinions/') return Promise.resolve({ data: opinionsResponse })
+        if (url === '/api/watchlist/browse' && cfg?.params?.limit === 1)
+          return Promise.resolve({ data: { total: cfg.params.include_other ? 3 : 2, items: [] } })
+        if (url === '/api/watchlist/browse') return Promise.resolve({ data: listResponse })
+        return Promise.resolve({ data: {} })
+      })
+      listResponse = { total: 2, items: makeItems() }
+      const wrapper = await mountView()
+      expect(baseCountCalls()).toHaveLength(0) // all mode: no extra call
+
+      await clickSeg(wrapper, 'Liked')
+      await flushPromises()
+      expect(baseCountCalls()).toHaveLength(1)
+      expect(baseCountCalls()[0][1].params).toEqual({ limit: 1, include_other: true })
+      expect(wrapper.find('.pl-sub').text()).toMatch(/^3 playlists/)
+
+      // Back and forth: counted once.
+      await clickSeg(wrapper, 'Toutes')
+      await flushPromises()
+      await clickSeg(wrapper, 'Disliked')
+      await flushPromises()
+      expect(baseCountCalls()).toHaveLength(1)
+    })
+
+    it('avis head: captured for free from an all-mode list with « Autre » checked', async () => {
+      routeState.route.query = { other: '1' }
+      listResponse = { total: 3, items: makeItems() }
+      const wrapper = await mountView()
+      await clickSeg(wrapper, 'Liked')
+      await flushPromises()
+      expect(baseCountCalls()).toHaveLength(0)
+      expect(wrapper.find('.pl-sub').text()).toMatch(/^3 playlists/)
+    })
+
+    it('shows the dominant family badge (Autre grey, nothing when NULL)', async () => {
+      listResponse = {
+        total: 3,
+        items: [
+          { ...makeItems()[0], genre_family: 'techno' },
+          { ...makeItems()[1], genre_family: 'other' },
+          { ...makeItems()[0], id: 9, genre_family: null },
+        ],
+      }
+      const wrapper = await mountView()
+      const rows = wrapper.findAll('.pl-row:not(.pl-row--skel)')
+      expect(rows[0].find('.col-genre .genre-tag').attributes('data-gfam')).toBe('techno')
+      expect(rows[0].find('.col-genre .style-tag').exists()).toBe(true)
+      const other = rows[1].find('.col-genre .genre-tag')
+      expect(other.classes()).toContain('genre-tag--other')
+      expect(other.text()).toBe('Autre')
+      expect(rows[2].find('.genre-tag').exists()).toBe(false)
+      expect(rows[0].find('.pl-genre-fold .genre-tag').exists()).toBe(true)
+    })
   })
 })

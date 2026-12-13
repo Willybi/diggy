@@ -13,7 +13,7 @@
         <div class="cr-filters">
           <select v-model="crawlTaskType" class="cr-select" @change="setCrawlFilter(crawlFilter)">
             <option value="">Tous les types</option>
-            <option v-for="t in crawlTaskTypes" :key="t" :value="t">{{ t }}</option>
+            <option v-for="t in crawlTaskTypes" :key="t" :value="t">{{ taskTypeFr(t) }}</option>
           </select>
           <div class="at-seg">
             <button
@@ -48,7 +48,7 @@
           <tbody>
             <tr v-for="log in crawlLogs" :key="log.id">
               <td data-label="Cible" data-lead>
-                <span class="at-id">{{ log.target_label || log.task_type }}</span>
+                <span class="at-id">{{ log.target_label || taskTypeFr(log.task_type) }}</span>
               </td>
               <td class="at-tech" data-label="Date">
                 {{ formatDate(log.started_at) }}
@@ -110,7 +110,7 @@
 import { ref, computed, onMounted } from 'vue'
 import api from '../../utils/api.js'
 import AdminIcon from './AdminIcon.vue'
-import { runStatusFr } from './adminLabels.js'
+import { runStatusFr, taskTypeFr } from './adminLabels.js'
 
 const crawlLogs = ref([])
 const loadingCrawlLogs = ref(false)
@@ -136,6 +136,8 @@ const crawlTaskTypes = [
   'sync_artists',
   'fetch_artworks',
   'resolve_set_tracks',
+  'classify_genres',
+  'genre_families',
 ]
 
 // Fraîcheur des journaux : heure du dernier fetch, libellé neutre avant

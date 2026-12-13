@@ -74,6 +74,34 @@ class CatalogEntry(Base):
     # except for a viewer holding it in their library or owning it.
     hidden_reason = Column(String(50), nullable=True)
     hidden_at = Column(DateTime(timezone=True), nullable=True)
+    # C16 — canonical genre, from the Beatport taxonomy (genre_taxonomy). Unlike
+    # ``genres`` (raw names, no provenance, still read by similarity/trends),
+    # this group carries ONE genre with its source ('beatport' > 'admin' >
+    # 'model'), a confidence (model only) and a "forced" flag letting an admin
+    # override Beatport. Non-electronic tracks fall into the "Autre" family with
+    # their precise genre in ``genre_detail`` (e.g. "Jazz"). Written as a block
+    # through workers.genre_authority (authority rule) — never field by field.
+    genre_id = Column(
+        Integer, ForeignKey("genre_taxonomy.id", ondelete="SET NULL"), nullable=True
+    )
+    sub_genre_id = Column(
+        Integer, ForeignKey("genre_taxonomy.id", ondelete="SET NULL"), nullable=True
+    )
+    genre_family = Column(String(40), nullable=True)
+    genre_detail = Column(String(100), nullable=True)
+    genre_source = Column(String(20), nullable=True)
+    genre_confidence = Column(Float, nullable=True)
+    genre_forced = Column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    genre_set_at = Column(DateTime(timezone=True), nullable=True)
+    # C16 L7 — last evaluation by the genre model, whatever the outcome (written,
+    # unchanged, unclassified). NOT part of the genre block above: the authority
+    # rule never reads nor resets it. NULL = never evaluated (work list of the
+    # nightly classify_new_genres task), else drives the retry of unclassified rows.
+    genre_model_at = Column(DateTime(timezone=True), nullable=True)
+    # C16 — "flagged as AI music by an admin" marker. No masking effect.
+    ai_flagged_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         Index(
@@ -108,6 +136,20 @@ class CatalogEntry(Base):
             "ix_catalog_enrich_priority",
             "enrich_priority",
             postgresql_where=text("enrich_priority IS NOT NULL"),
+        ),
+        # C16 — canonical genre filters
+        Index("ix_catalog_genre_family", "genre_family"),
+        Index("ix_catalog_genre_id", "genre_id"),
+        # C16 L7 — work list of the nightly genre model (never evaluated first,
+        # then unclassified retries by evaluation date). Partial: only the rows
+        # the model may write (visible, empty or model genre).
+        Index(
+            "ix_catalog_genre_model_queue",
+            "genre_model_at",
+            postgresql_where=text(
+                "hidden_reason IS NULL"
+                " AND (genre_source IS NULL OR genre_source = 'model')"
+            ),
         ),
         # Explorer query-builder (D6 p.1): filter/sort columns of GET /catalog/
         Index("ix_catalog_bpm", "bpm"),

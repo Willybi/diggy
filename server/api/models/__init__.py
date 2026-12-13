@@ -12,7 +12,7 @@ from .artist import (  # noqa: F401
     ArtistFlag,
     FollowedArtist,
 )
-from .base import StringArray  # noqa: F401
+from .base import NullableStringArray, StringArray  # noqa: F401
 from .catalog import (  # noqa: F401
     CatalogArtist,
     CatalogEntry,
@@ -31,7 +31,7 @@ from .embedding import (  # noqa: F401
     MODEL_VERSION,
     TrackEmbedding,
 )
-from .genre import GenreEdge, GenreMapping, GenreNode  # noqa: F401
+from .genre import GenreEdge, GenreMapping, GenreNode, GenreTaxonomy  # noqa: F401
 from .monitoring import MetricSnapshot  # noqa: F401
 from .opinion import UserOpinion  # noqa: F401
 from .radar import (  # noqa: F401

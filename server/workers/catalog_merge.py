@@ -20,6 +20,7 @@ import re
 
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.orm import Session
+from workers.genre_authority import GENRE_FIELDS, genre_precedence
 
 
 class CatalogEntryMerged(Exception):
@@ -260,6 +261,9 @@ def merge_catalog_entries(
     loser_bpm_analysis_attempts = loser.bpm_analysis_attempts or 0
     loser_scope = loser.scope
     loser_hidden = loser.hidden_reason is not None
+    loser_genre_block = {f: getattr(loser, f) for f in GENRE_FIELDS}
+    loser_ai_flagged_at = loser.ai_flagged_at
+    loser_genre_model_at = loser.genre_model_at
     canonical_genres = list(canonical.genres or [])
 
     # ── Repoint every child table. Composite-PK tables are conflict-aware. ──
@@ -426,6 +430,26 @@ def merge_catalog_entries(
     if not loser_hidden:
         canonical.hidden_reason = None
         canonical.hidden_at = None
+
+    # C16 canonical genre: taken IN BLOCK from the most authoritative row
+    # (forced admin first, then source rank; a tie keeps the canonical's) —
+    # never mixed field by field.
+    if genre_precedence(
+        loser_genre_block["genre_source"], loser_genre_block["genre_forced"]
+    ) > genre_precedence(canonical.genre_source, canonical.genre_forced):
+        for field, value in loser_genre_block.items():
+            setattr(canonical, field, value)
+    # Genre-model pass marker (C16 L7) — NOT part of the genre block: keep the
+    # latest evaluation, like bpm_analyzed_at, so the merged row is not
+    # re-evaluated as "never seen" by classify_new_genres (an unclassified one
+    # still comes back after GENRE_MODEL_RETRY_DAYS with its merged signals).
+    canonical.genre_model_at = _latest(canonical.genre_model_at, loser_genre_model_at)
+    # AI flag: keep the oldest non-null marker.
+    if loser_ai_flagged_at is not None and (
+        canonical.ai_flagged_at is None
+        or loser_ai_flagged_at < canonical.ai_flagged_at
+    ):
+        canonical.ai_flagged_at = loser_ai_flagged_at
 
     # ── Remove the loser, then move its unique columns onto the canonical
     # (done last so the unique constraints never see a transient duplicate) ──

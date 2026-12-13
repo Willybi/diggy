@@ -132,3 +132,24 @@ class EmbeddingVector(TypeDecorator):
         if value is None:
             return None
         return [float(x) for x in value]
+
+
+class NullableStringArray(StringArray):
+    """:class:`StringArray` that keeps NULL distinct from an empty list.
+
+    :class:`StringArray` folds NULL into ``[]`` (on read everywhere, on write
+    outside PostgreSQL), which is right for ``catalog.genres`` but erases a
+    meaningful distinction elsewhere — e.g. ``albums.deezer_genres`` where NULL =
+    "never read from Deezer" and ``[]`` = "Deezer has no genre for this album".
+    Same storage (``TEXT[]`` on PostgreSQL, JSON on SQLite); NULL round-trips.
+    """
+
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        return value
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return None
+        return list(value)

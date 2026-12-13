@@ -531,6 +531,57 @@ def apply_album_release_metadata(session, album_obj, artist_id=None):
     return album
 
 
+def album_genres_from_payload(data):
+    """Extract the Deezer album genres from a ``/album/{id}`` payload (C16 L4).
+
+    Returns ``None`` when the payload carries no usable ``genres`` key (not a dict,
+    key absent, or not shaped ``{"data": [...]}``) — the caller then leaves the
+    album untouched; ``[]`` when ``genres.data`` is present but empty (Deezer has no
+    genre for this album — a meaningful answer, distinct from "never read"); else
+    the genre names in Deezer order, stripped, without blanks or duplicates.
+    Only the full ``/album/{id}`` payload carries ``genres`` — /search and /track
+    hits do not, so this returns None on them.
+    """
+    if not isinstance(data, dict):
+        return None
+    genres = data.get("genres")
+    if not isinstance(genres, dict):
+        return None
+    items = genres.get("data")
+    if not isinstance(items, list):
+        return None
+    names = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = (item.get("name") or "").strip() if isinstance(
+            item.get("name"), str
+        ) else ""
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def apply_album_genres(album, data):
+    """Set ``album.deezer_genres`` from a ``/album/{id}`` payload (C16 L4).
+
+    No-op when the payload carries no usable genre value
+    (:func:`album_genres_from_payload` → None) or when the value is unchanged.
+    An empty list IS written (Deezer answered "no genre"). Returns True when the
+    column changed. Writes nothing on ``catalog`` — the canonical-genre classifier
+    consumes ``albums.deezer_genres`` later.
+    """
+    if album is None:
+        return False
+    genres = album_genres_from_payload(data)
+    if genres is None:
+        return False
+    if album.deezer_genres is not None and list(album.deezer_genres) == genres:
+        return False
+    album.deezer_genres = genres
+    return True
+
+
 def enrich_entry(
     entry, hit: dict, s3=None, _known_isrcs: set | None = None, session=None,  # s3 ignored, kept for compat
     merge_on_collision: bool = True,

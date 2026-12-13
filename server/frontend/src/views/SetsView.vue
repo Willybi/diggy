@@ -63,10 +63,8 @@
               <RangeSlider v-model="state.year" :min="YEAR_MIN" :max="YEAR_MAX" label="Année" />
             </div>
             <div class="flt-field flt-field--4">
-              <span class="flt-label">Styles</span>
-              <div class="st-styles-scroll">
-                <StyleMultiSelect v-model="state.genre" :options="genreOptions" />
-              </div>
+              <span class="flt-label">Genre</span>
+              <GenreFamilyFilter v-model="state.genres" families-only />
             </div>
             <div class="flt-field">
               <span class="flt-label">Tracks</span>
@@ -293,7 +291,13 @@
                 {{ s.channel }}
               </button>
               <!-- Genre chips fold under the title below 860px (S1) -->
-              <div v-if="s.top_genres.length" class="st-genre-fold">
+              <div v-if="s.genre_family || s.top_genres.length" class="st-genre-fold">
+                <GenreTag
+                  v-if="s.genre_family"
+                  class="st-family"
+                  :track="{ genre_family: s.genre_family }"
+                  compact
+                />
                 <RouterLink
                   v-for="g in s.top_genres.slice(0, 2)"
                   :key="g.name"
@@ -308,6 +312,14 @@
           </div>
 
           <div class="st-cell col-genre st-cell--genre">
+            <!-- C16: dominant canonical family first (nothing when mixed / unknown),
+                 then the raw deduced style chips. -->
+            <GenreTag
+              v-if="s.genre_family"
+              class="st-family"
+              :track="{ genre_family: s.genre_family }"
+              compact
+            />
             <template v-if="s.top_genres.length">
               <RouterLink
                 v-for="g in s.top_genres.slice(0, 2)"
@@ -380,10 +392,8 @@
         <RangeSlider v-model="state.year" :min="YEAR_MIN" :max="YEAR_MAX" label="Année" />
       </div>
       <div class="flt-field">
-        <span class="flt-label">Styles</span>
-        <div class="st-styles-scroll">
-          <StyleMultiSelect v-model="state.genre" :options="genreOptions" variant="drawer" />
-        </div>
+        <span class="flt-label">Genre</span>
+        <GenreFamilyFilter v-model="state.genres" families-only variant="drawer" />
       </div>
       <div class="flt-field">
         <span class="flt-label">Tracks</span>
@@ -535,7 +545,13 @@ import FilterPanel from '../components/filters/FilterPanel.vue'
 import FilterDrawer from '../components/filters/FilterDrawer.vue'
 import SearchInput from '../components/filters/SearchInput.vue'
 import RangeSlider from '../components/filters/RangeSlider.vue'
-import StyleMultiSelect from '../components/filters/StyleMultiSelect.vue'
+import GenreFamilyFilter from '../components/filters/GenreFamilyFilter.vue'
+import {
+  defaultGenreFilter,
+  familyParams,
+  genreFamilyCriterion,
+} from '../components/filters/genreFamily.js'
+import GenreTag from '../components/GenreTag.vue'
 import SegmentedFilter from '../components/filters/SegmentedFilter.vue'
 import SortSelect from '../components/filters/SortSelect.vue'
 import Artwork from '../components/Artwork.vue'
@@ -552,7 +568,6 @@ import { useAuthStore } from '../stores/auth.js'
 // Explicit name so <KeepAlive :include> in App.vue matches this cached listing.
 defineOptions({ name: 'SetsView' })
 
-const GENRE_OPTIONS_MAX = 150
 const YEAR_MIN = 2005
 const YEAR_MAX = 2026
 
@@ -614,6 +629,11 @@ const criteria = [
   { key: 'q', type: 'text', label: 'Recherche', chip: false },
   { key: 'dur', type: 'segment', label: 'Durée', options: DUR_OPTIONS },
   { key: 'year', type: 'range', label: 'Année', min: YEAR_MIN, max: YEAR_MAX },
+  // C16: canonical family filter (URL fam / other), families only — the /sets
+  // API filters on the set's DOMINANT family. Replaces the raw-style picker.
+  genreFamilyCriterion({ familiesOnly: true }),
+  // Raw style (D8): contextual « /sets?genre= » landing from Genre Detail — no
+  // picker any more, only the removable chip (the raw `genres` API param stays).
   { key: 'genre', type: 'multi', label: 'Style', chipPerValue: true },
   {
     key: 'artist_id',
@@ -717,6 +737,7 @@ function resetFilters() {
   state.q = ''
   state.dur = null
   state.year = [YEAR_MIN, YEAR_MAX]
+  state.genres = defaultGenreFilter()
   state.genre = []
   state.artist_id = []
   state.tracks = null
@@ -742,6 +763,8 @@ function buildExtraParams() {
   if (tLo != null) p.tracks_min = tLo
   if (tHi != null) p.tracks_max = tHi
   if (state.genre.length) p.genres = state.genre.join(',')
+  // C16: dominant families (`family`) + include_other=true only when checked.
+  Object.assign(p, familyParams(state.genres, 'family'))
   // D8.c: CSV of artist ids → /sets router `_parse_id_csv(artist_id)`.
   if (state.artist_id.length) p.artist_id = state.artist_id.map((a) => a.id).join(',')
   // C13.e: canonical channel → /sets router `channel=`.
@@ -766,21 +789,10 @@ const headCount = computed(() =>
 
 async function fetchBaseCount() {
   try {
-    const { data } = await api.get('/api/sets/', { params: { limit: 1 } })
+    const { data } = await api.get('/api/sets/', { params: { limit: 1, include_other: true } })
     nBase.value = data.total
   } catch {
     /* the head stays on '…' */
-  }
-}
-
-// ── Style options (GET /api/catalog/genres, sorted by count desc) ───────────
-const genreOptions = ref([])
-async function fetchGenres() {
-  try {
-    const { data } = await api.get('/api/catalog/genres')
-    genreOptions.value = (data || []).slice(0, GENRE_OPTIONS_MAX)
-  } catch {
-    /* panel simply shows no style options */
   }
 }
 
@@ -1032,7 +1044,6 @@ onMounted(() => {
     hydrate: (count) => (isOpinionMode.value ? runFetch(true) : fetchUpTo(count)),
   })
   fetchBaseCount()
-  fetchGenres()
   hydrateArtists()
 })
 
@@ -1082,11 +1093,6 @@ onActivated(() => {
 /* ============ CONTROLS ============ */
 .st-controls {
   padding: 0 var(--page-px) var(--space-4);
-}
-/* Styles field: the full genre list scrolls inside its panel cell. */
-.st-styles-scroll {
-  max-height: 180px;
-  overflow-y: auto;
 }
 
 /* ============ TABLE — shared grid header/rows ============ */
@@ -1307,6 +1313,10 @@ onActivated(() => {
   text-decoration: none;
   min-width: 0;
   display: inline-flex;
+}
+/* C16 family badge: never shrinks under the style chips (they clip first). */
+.st-family {
+  flex: none;
 }
 
 /* ============ DATA CELLS ============ */

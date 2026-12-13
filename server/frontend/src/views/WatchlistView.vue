@@ -38,9 +38,12 @@
       </div>
     </header>
 
-    <!-- ── Contextual genre filter (D8) : removable chip, landed from Genre Detail ── -->
-    <div v-if="genreFilter" class="pl-filter-row">
-      <FilterChip label="Style" :value="genreFilter" @remove="clearGenre" />
+    <!-- ── Filter row : contextual raw-genre chip (D8, landed from Genre Detail) +
+         C16 « Autre » box. The browse API only knows include_other (no family
+         filter), so the C16 filter is the « Autre » box alone (otherOnly). ── -->
+    <div class="pl-filter-row">
+      <FilterChip v-if="genreFilter" label="Style" :value="genreFilter" @remove="clearGenre" />
+      <GenreFamilyFilter v-model="genreFamilyValue" other-only class="pl-other" />
     </div>
 
     <!-- ── Table : shared grid header/rows, infinite scroll ── -->
@@ -177,7 +180,13 @@
               </div>
 
               <!-- Genre chips fold under the title below 880px (P1) -->
-              <div v-if="p.top_genres.length" class="pl-genre-fold">
+              <div v-if="p.genre_family || p.top_genres.length" class="pl-genre-fold">
+                <GenreTag
+                  v-if="p.genre_family"
+                  class="pl-family"
+                  :track="{ genre_family: p.genre_family }"
+                  compact
+                />
                 <RouterLink
                   v-for="g in p.top_genres.slice(0, 2)"
                   :key="g.name"
@@ -196,8 +205,14 @@
             </div>
           </div>
 
-          <!-- Genre : 1–2 StyleTag (P1) -->
+          <!-- Genre : C16 dominant family (nothing when mixed / unknown) + 1–2 StyleTag (P1) -->
           <div class="pl-cell col-genre pl-cell--genre">
+            <GenreTag
+              v-if="p.genre_family"
+              class="pl-family"
+              :track="{ genre_family: p.genre_family }"
+              compact
+            />
             <template v-if="p.top_genres.length">
               <RouterLink
                 v-for="g in p.top_genres.slice(0, 2)"
@@ -337,6 +352,9 @@ import LikeDislike from '../components/LikeDislike.vue'
 import SegFilter from '../components/SegFilter.vue'
 import AddModal from '../components/AddModal.vue'
 import FilterChip from '../components/filters/FilterChip.vue'
+import GenreFamilyFilter from '../components/filters/GenreFamilyFilter.vue'
+import { defaultGenreFilter } from '../components/filters/genreFamily.js'
+import GenreTag from '../components/GenreTag.vue'
 import AddToCollectionButton from '../components/AddToCollectionButton.vue'
 import NavCover from '../components/NavCover.vue'
 import { useAuthStore } from '../stores/auth.js'
@@ -356,11 +374,34 @@ const DAY_MS = 86400000
 const mode = ref('all')
 const sortKey = ref('title') // title | creator | tracks | crawl
 const sortDir = ref('asc') // asc | desc
-const baseTotal = ref(0) // last unfiltered (all-mode) total, for the head sub-count
+// Head sub-count in an avis mode: the size of the whole followed-playlist corpus,
+// « Autre » INCLUDED (C16 — the default list hides the « Autre »-majority ones).
+// Captured for free from an all-mode list that is exactly that corpus (« Autre »
+// checked, no genre chip); otherwise fetched once (limit=1) the first time an
+// avis mode needs it.
+const baseTotal = ref(null)
 // D8: contextual genre filter (raw name), URL-synced, landed from Genre Detail's
 // « Voir les N autres » shelf renvoi. No picker on this page — the chip is
 // removable and the only way in is the /playlists?genre= link.
 const genreFilter = ref('')
+// C16 « Autre » box (URL other=1, same short name as Explorer). The filter's
+// v-model is the composite value; only includeOther is meaningful here.
+const otherFlag = ref('')
+const genreFamilyValue = computed({
+  get: () => ({ ...defaultGenreFilter(), includeOther: otherFlag.value === '1' }),
+  set: (v) => {
+    otherFlag.value = v?.includeOther ? '1' : ''
+  },
+})
+
+// Filter params shared by both fetch paths: raw contextual genre (D8) +
+// include_other=true only when « Autre » is checked (default: hidden).
+function filterParams() {
+  const p = {}
+  if (genreFilter.value) p.genres = genreFilter.value
+  if (otherFlag.value === '1') p.include_other = true
+  return p
+}
 
 // Composite sort sent server-side: leading '-' = descending.
 const sortParam = computed(() => (sortDir.value === 'desc' ? '-' : '') + sortKey.value)
@@ -373,6 +414,7 @@ useUrlSync(
     { ref: sortDir, param: 'dir', default: 'asc' },
     { ref: mode, param: 'avis', default: 'all' },
     { ref: genreFilter, param: 'genre', default: '' },
+    { ref: otherFlag, param: 'other', default: '' },
   ],
   { router, route },
 )
@@ -382,7 +424,10 @@ const { items, total, loading, hasMore, sentinel, fetch, fetchUpTo } = usePagina
   endpoint: '/api/watchlist/browse',
   pageSize: 24,
   sort: () => sortParam.value,
-  extraParams: () => (genreFilter.value ? { genres: genreFilter.value } : undefined),
+  extraParams: () => {
+    const p = filterParams()
+    return Object.keys(p).length ? p : undefined
+  },
 })
 
 // Scroll restoration on a back/forward return. The grid scrolls inside
@@ -438,9 +483,7 @@ const opinionOneShot = useOpinionOneShot({
   refs: { items, total, hasMore, loading },
   unratedValue: 'unrated',
   buildParams: () => {
-    const p = { sort: sortParam.value, limit: 200, offset: 0 }
-    if (genreFilter.value) p.genres = genreFilter.value
-    return p
+    return { sort: sortParam.value, limit: 200, offset: 0, ...filterParams() }
   },
 })
 const { capped } = opinionOneShot
@@ -451,11 +494,23 @@ const { capped } = opinionOneShot
 async function runFetch(reset = true) {
   if (!isOpinionMode.value) {
     await fetch(reset)
-    baseTotal.value = total.value
+    if (otherFlag.value === '1' && !genreFilter.value) baseTotal.value = total.value
     return
   }
   if (!reset) return // opinion filters are not paginated (sentinel stays off)
+  if (baseTotal.value == null) fetchBaseCount()
   await opinionOneShot.run(mode.value)
+}
+
+async function fetchBaseCount() {
+  try {
+    const { data } = await api.get('/api/watchlist/browse', {
+      params: { limit: 1, include_other: true },
+    })
+    baseTotal.value = data.total
+  } catch {
+    /* the head shows « — » until the next attempt */
+  }
 }
 
 function toggleSort(key) {
@@ -477,8 +532,8 @@ async function setOpinion(id, val) {
   await opinions.set('playlist', id, val)
 }
 
-// Mode / sort / genre changes reload from the server.
-watch([mode, sortKey, sortDir, genreFilter], () => runFetch(true))
+// Mode / sort / genre / « Autre » changes reload from the server.
+watch([mode, sortKey, sortDir, genreFilter, otherFlag], () => runFetch(true))
 
 // ── Crawl live status (one keyed poll per playlist id) ──
 const crawlStatus = reactive({}) // id → 'queued' | 'running' | 'done'
@@ -622,6 +677,7 @@ async function addPlaylist() {
     const { data } = await api.post('/api/watchlist/', parsed)
     inputValue.value = ''
     showAdd.value = false
+    baseTotal.value = null // the corpus grew — recount on the next avis view
     await runFetch(true)
     startPolling(data.id)
   } catch (e) {
@@ -705,12 +761,21 @@ onActivated(() => {
   flex: none;
 }
 
-/* Contextual genre filter chip row (D8) — matches the page gutter. */
+/* Filter row : contextual genre chip (D8) + C16 « Autre » box — matches the
+   page gutter. */
 .pl-filter-row {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
   padding: 0 var(--page-px) var(--space-3);
+}
+.pl-other {
+  flex: none;
+}
+/* C16 family badge: never shrinks under the style chips (they clip first). */
+.pl-family {
+  flex: none;
 }
 
 /* ============ TABLE — shared grid header/rows ============ */
@@ -1242,7 +1307,7 @@ onActivated(() => {
     display: flex;
   }
   /* Below 720px the folded genre is limited to the dominant chip. */
-  .pl-genre-fold .pl-style-link:nth-child(n + 2) {
+  .pl-genre-fold .pl-style-link:nth-of-type(n + 2) {
     display: none;
   }
 }

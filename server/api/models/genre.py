@@ -1,5 +1,13 @@
 from database import Base
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import (
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import relationship
 
 
@@ -69,3 +77,37 @@ class GenreMapping(Base):
     )
 
     node = relationship("GenreNode")
+
+
+class GenreTaxonomy(Base):
+    """C16 — Beatport genre taxonomy, the reference for a track's canonical genre.
+
+    One row per Beatport genre (``kind='genre'``) or sub-genre (``kind='sub_genre'``).
+    Beatport numbers genres and sub-genres in two distinct id spaces, hence the
+    unique key on ``(kind, beatport_id)``. A sub-genre points to its genre via
+    ``parent_id``. ``category`` ('electronic' | 'open_format') and ``family``
+    (Diggy grouping) are plain Strings, no SA enum. Seeded in a later C16 lot.
+    """
+
+    __tablename__ = "genre_taxonomy"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    beatport_id = Column(Integer, nullable=False)
+    kind = Column(String(10), nullable=False)
+    name = Column(String(150), nullable=False)
+    parent_id = Column(
+        Integer,
+        ForeignKey("genre_taxonomy.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    category = Column(String(20), nullable=True)
+    family = Column(String(40), nullable=True)
+    description = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("kind", "beatport_id", name="uq_genre_taxonomy_kind_beatport"),
+    )
+
+    parent = relationship("GenreTaxonomy", remote_side=[id])

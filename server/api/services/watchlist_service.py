@@ -83,14 +83,21 @@ async def browse(
     ids: list[int] | None = None,
     exclude_ids: list[int] | None = None,
     genres: list[str] | None = None,
+    include_other: bool = True,
 ):
     """All playlists in the system, with a `followed` flag for the given user,
-    server-side sort/filter and the dominant genres deduced per playlist."""
+    server-side sort/filter and the dominant genres deduced per playlist.
+
+    C16: each item carries its dominant canonical family (``genre_family``),
+    computed on the fly over its visible classified tracks with the SAME rule and
+    thresholds as ``workers.genre_dominance``; ``include_other=False`` (the public
+    route default) hides the « mostly Autre » playlists, never a mixed one."""
     from collections import defaultdict
 
     from models import CatalogEntry, RadarTrack, UserFollow, WatchedEntity
     from schemas import WatchedEntityBrowseOut, WatchlistBrowseResponse
 
+    from services import genre_canonical_service
     from services.catalog_service import catalog_visible
     from services.genre_service import aggregate_top_genres, ensure_pillar_cache
 
@@ -136,6 +143,15 @@ async def browse(
             )
         )
         stmt = stmt.where(WatchedEntity.id.in_(genre_sub))
+
+    # C16: hide the « mostly Autre » playlists (SQL aggregate, before the count so
+    # `total` and the page agree). A playlist without a dominant family stays.
+    if not include_other:
+        stmt = stmt.where(
+            WatchedEntity.id.notin_(
+                genre_canonical_service.mostly_other_playlists(user_id)
+            )
+        )
 
     # Ordering: leading '-' = descending, else ascending. Unknown key -> title asc
     # (the default). WatchedEntity.id.asc() is the final stable tie-break.
@@ -190,12 +206,17 @@ async def browse(
         for entity_id, genre_lists in genres_by_entity.items():
             top_genres_map[entity_id] = aggregate_top_genres(genre_lists, cap=3)
 
+    family_map = await genre_canonical_service.playlist_families(
+        db, user_id, page_ids
+    )
+
     items = [
         WatchedEntityBrowseOut.model_validate(
             {
                 **entity.__dict__,
                 "followed": followed,
                 "top_genres": top_genres_map.get(entity.id, []),
+                "genre_family": family_map.get(entity.id),
             }
         )
         for entity, followed in rows

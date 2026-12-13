@@ -48,3 +48,27 @@ export function channelProposalReasonFr(reason) {
   if (!reason) return '—'
   return CHANNEL_PROPOSAL_REASON_FR[reason] || reason
 }
+
+// Type de tâche (crawl_logs.task_type) — partagé par AdminCrawl (filtre),
+// AdminMonitoring (derniers runs) et AdminOverview (alertes). Clé inconnue →
+// la valeur brute.
+const TASK_TYPE_FR = {
+  enrich_catalog: 'Enrich Deezer',
+  enrich_beatport: 'Enrich Beatport',
+  crawl_radar: 'Crawl playlists',
+  crawl_single_playlist: 'Crawl playlist',
+  crawl_trackid_latest: 'Crawl TrackID',
+  backfill_trackid_sets: 'Backfill sets',
+  recrawl_incomplete_sets: 'Recrawl sets',
+  compute_trends: 'Tendances',
+  check_followed_artists: 'Artistes suivis',
+  link_set_artists: 'Artistes sets',
+  recompute_artist_cohort: 'Cohorte artistes',
+  // C16 — genre canonique.
+  classify_genres: 'Classement des genres',
+  genre_families: 'Familles de genres',
+}
+
+export function taskTypeFr(taskType) {
+  return TASK_TYPE_FR[taskType] || taskType
+}

@@ -17,7 +17,7 @@ from schemas import (
 from services import radar_service
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from routers.catalog import CamelotKey
+from routers.catalog import CamelotKey, _parse_genre_filters
 
 router = APIRouter(prefix="/radar", tags=["radar"])
 
@@ -52,11 +52,19 @@ async def radar_feed(
     order: Literal["asc", "desc"] = Query("desc"),
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
+    family: str | None = Query(None, max_length=200),
+    genre_id: str | None = Query(None, max_length=500),
+    include_other: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     redis=Depends(get_redis),
     user: User = Depends(get_current_user),
 ):
-    """Bi-score recommendation feed (Tendance × Pour toi). JWT required."""
+    """Bi-score recommendation feed (Tendance × Pour toi). JWT required.
+
+    C16 genre filters as on ``/catalog/`` (``family`` / ``genre_id`` CSV,
+    ``include_other`` default false; ``family`` and ``genre_id`` together are a
+    UNION), applied to the trend AND reco rows."""
+    families, genre_ids = _parse_genre_filters(family, genre_id)
     return await radar_service.list_bi_score(
         db, user.id,
         search=search, genre=genre, bpm_min=bpm_min, bpm_max=bpm_max,
@@ -65,6 +73,7 @@ async def radar_feed(
         has_preview=has_preview, avis=avis,
         year_min=year_min, year_max=year_max, label=label, in_lib=in_lib,
         sort=sort, order=order, skip=skip, limit=limit, redis=redis,
+        family=families, genre_id=genre_ids, include_other=include_other,
     )
 
 

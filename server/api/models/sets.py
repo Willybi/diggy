@@ -106,10 +106,13 @@ class DJSet(Base):
     # Written when the video is read anyway (crawl / backfill / tracklist fetch).
     # NOT a link to `channels` (no FK): a set's host channel may be unwatched.
     channel_external_id = Column(String(64), nullable=True)
+    # C16: dominant canonical genre family of the set's tracks (computed later).
+    genre_family = Column(String(40), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("external_id", "source", name="uq_set_external_source"),
         Index("ix_sets_channel_external_id", "channel_external_id"),
+        Index("ix_sets_genre_family", "genre_family"),
     )
 
     tracks = relationship(

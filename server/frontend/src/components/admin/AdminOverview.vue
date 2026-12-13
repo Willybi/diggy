@@ -131,6 +131,7 @@
 import { ref, computed, onMounted } from 'vue'
 import api from '../../utils/api.js'
 import AdminIcon from './AdminIcon.vue'
+import { taskTypeFr } from './adminLabels.js'
 
 const props = defineProps({
   backlog: { type: Object, default: null },
@@ -283,21 +284,8 @@ function refreshAll() {
   loadMonitoring()
 }
 
-const TASK_LABELS = {
-  enrich_catalog: 'Enrich Deezer',
-  enrich_beatport: 'Enrich Beatport',
-  crawl_radar: 'Crawl playlists',
-  crawl_single_playlist: 'Crawl playlist',
-  crawl_trackid_latest: 'Crawl TrackID',
-  backfill_trackid_sets: 'Backfill sets',
-  recrawl_incomplete_sets: 'Recrawl sets',
-  compute_trends: 'Tendances',
-  check_followed_artists: 'Artistes suivis',
-  link_set_artists: 'Artistes sets',
-  recompute_artist_cohort: 'Cohorte artistes',
-}
 function taskLabel(t) {
-  return TASK_LABELS[t] || t
+  return taskTypeFr(t)
 }
 
 // Règles des alertes de santé (champs réels de MonitoringResponse /

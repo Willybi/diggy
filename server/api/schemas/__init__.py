@@ -47,10 +47,13 @@ from .artist import (
 )
 from .auth import GoogleLoginResponse, UserOut
 from .catalog import (
+    AiFlagIn,
     AvisResponse,
     CatalogAvisUpdate,
     CatalogDetailOut,
     CatalogEntryOut,
+    CatalogGenreBlockOut,
+    CatalogGenreIn,
     CatalogGenreItem,
     CatalogImportIn,
     CatalogImportOut,
@@ -119,8 +122,12 @@ from .genres import (
     GenreRenameResponse,
     GenreSetItem,
     GenreSetListResponse,
+    GenreTaxonomyResponse,
     GenreTrackItem,
     GenreTrackListResponse,
+    TaxonomyFamilyOut,
+    TaxonomyGenreOut,
+    TaxonomySubGenreOut,
 )
 from .import_rb import ImportQueuedResponse, ImportStatusResponse
 from .opinions import OpinionSetResponse, OpinionUpdate
@@ -198,6 +205,14 @@ from .watchlist import (
 )
 
 __all__ = [
+    # C16 canonical genre
+    "AiFlagIn",
+    "CatalogGenreBlockOut",
+    "CatalogGenreIn",
+    "GenreTaxonomyResponse",
+    "TaxonomyFamilyOut",
+    "TaxonomyGenreOut",
+    "TaxonomySubGenreOut",
     # albums
     "AlbumDetailOut",
     "AlbumTrackOut",

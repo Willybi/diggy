@@ -32,7 +32,7 @@
       </div>
     </div>
 
-    <!-- Pillar chips + « Sans Deezer » toggle (+ contextual genre chip, D8) -->
+    <!-- Family filter + « Sans Deezer » toggle (+ contextual genre chip, D8) -->
     <div class="tools-row">
       <FilterChip
         v-if="genreFilter"
@@ -41,7 +41,9 @@
         class="genre-chip"
         @remove="clearGenre"
       />
-      <FamilyChips v-model="familyFilter" :counts="familyCounts" />
+      <!-- C16 canonical family filter (families only: the artist's DOMINANT
+           family) — « Autre » greyed and hidden by default. -->
+      <GenreFamilyFilter v-model="genreFamilyValue" families-only class="fam-filter" />
       <button
         v-if="auth.user?.is_admin"
         type="button"
@@ -104,6 +106,7 @@
         :key="a.id"
         :artist="a"
         :collectible="auth.isAuthenticated"
+        show-family
       />
     </div>
 
@@ -121,13 +124,20 @@ import { useAuthStore } from '../stores/auth.js'
 import ArtistCard from '../components/ArtistCard.vue'
 import SearchBox from '../components/SearchBox.vue'
 import SegFilter from '../components/SegFilter.vue'
-import FamilyChips from '../components/FamilyChips.vue'
+import GenreFamilyFilter from '../components/filters/GenreFamilyFilter.vue'
+import {
+  deserializeGenreFilter,
+  familyParams,
+  isGenreFilterActive,
+  serializeGenreFilter,
+} from '../components/filters/genreFamily.js'
 import SkeletonGrid from '../components/SkeletonGrid.vue'
 import FilterChip from '../components/filters/FilterChip.vue'
 import { usePaginatedList } from '../composables/usePaginatedList.js'
 import { useOpinionOneShot } from '../composables/useOpinionOneShot.js'
 import { useUrlSync } from '../composables/useUrlSync.js'
 import { useScrollRestore } from '../composables/useScrollRestore.js'
+import api from '../utils/api.js'
 import { fmtNum } from '../utils/format'
 
 // Explicit name so <KeepAlive :include> in App.vue matches this cached listing.
@@ -140,19 +150,36 @@ const router = useRouter()
 // -- Filters --
 const searchQuery = ref('')
 const sortBy = ref('catalog')
-const familyFilter = ref('all')
 const noDeezer = ref(false)
 // D8: contextual genre filter (raw name), URL-synced, landed from Genre Detail's
-// « Voir les N autres » shelf renvoi. Orthogonal to the PILLAR filter (FamilyChips)
-// — this is the fine genre name. No picker; the chip is removable.
+// « Voir les N autres » shelf renvoi. Orthogonal to the C16 family filter — this
+// is the fine raw genre name. No picker; the chip is removable.
 const genreFilter = ref('')
+// C16 family filter, kept as the two URL scalars (same short names as Explorer:
+// fam=house,techno · other=1) so useUrlSync mirrors them as-is; the filter's
+// v-model is the composite value rebuilt from them (validated on read — a stale
+// pre-C16 pillar like fam=autres is dropped).
+const famCsv = ref('')
+const otherFlag = ref('')
+const genreFamilyValue = computed({
+  get: () => {
+    const v = deserializeGenreFilter({ fam: famCsv.value, other: otherFlag.value })
+    return { ...v, genreIds: [] }
+  },
+  set: (v) => {
+    const { fam, other } = serializeGenreFilter({ ...v, genreIds: [] })
+    famCsv.value = fam || ''
+    otherFlag.value = other || ''
+  },
+})
 
 // Filters ↔ URL so a back-return restores them (before the refetch watchers so
 // the initial hydrate doesn't trigger a spurious fetch).
 useUrlSync(
   [
     { ref: sortBy, param: 'sort', default: 'catalog' },
-    { ref: familyFilter, param: 'fam', default: 'all' },
+    { ref: famCsv, param: 'fam', default: '' },
+    { ref: otherFlag, param: 'other', default: '' },
     { ref: searchQuery, param: 'q', default: '', debounce: true },
     { ref: noDeezer, param: 'nodeezer', default: false },
     { ref: genreFilter, param: 'genre', default: '' },
@@ -162,28 +189,33 @@ useUrlSync(
 
 // « Suivis » is a server filter (followed=true) sent with a valid default sort;
 // « Sans Deezer » restricts the corpus for every sort; « genre » (D8) narrows to
-// artists with >=1 track of that style. All ride the shared paginated list via
-// extraParams (opt-in, so other views stay untouched).
-const extraParams = () => {
+// artists with >=1 track of that style; the C16 family filter rides
+// `genre_family` (NOT `family`, which stays the legacy pillar param) +
+// include_other=true only when « Autre » is checked. All ride the shared
+// paginated list via extraParams (opt-in, so other views stay untouched).
+function filterParams() {
   const p = {}
-  if (sortBy.value === 'followed') p.followed = true
   if (noDeezer.value) p.no_deezer = true
   if (genreFilter.value) p.genre = genreFilter.value
+  Object.assign(p, familyParams(genreFamilyValue.value, 'genre_family'))
+  return p
+}
+const extraParams = () => {
+  const p = filterParams()
+  if (sortBy.value === 'followed') p.followed = true
   return Object.keys(p).length ? p : undefined
 }
 
 // -- Paginated list (shared trunk) --
-const { items, total, familyCounts, loading, hasMore, sentinel, fetch, fetchUpTo } =
-  usePaginatedList({
-    endpoint: '/api/artists/',
-    pageSize: 24,
-    // « followed » is not a backend sort value — map it to a valid default and
-    // carry the filter through extraParams.
-    sort: () => (sortBy.value === 'followed' ? 'catalog' : sortBy.value),
-    family: () => familyFilter.value,
-    query: () => searchQuery.value,
-    extraParams,
-  })
+const { items, total, loading, hasMore, sentinel, fetch, fetchUpTo } = usePaginatedList({
+  endpoint: '/api/artists/',
+  pageSize: 24,
+  // « followed » is not a backend sort value — map it to a valid default and
+  // carry the filter through extraParams.
+  sort: () => (sortBy.value === 'followed' ? 'catalog' : sortBy.value),
+  query: () => searchQuery.value,
+  extraParams,
+})
 
 // Scroll restoration on a back/forward return. The grid scrolls inside
 // .app-main (#main-content); on return we reload the rows in one burst
@@ -195,15 +227,10 @@ const scrollRestore = useScrollRestore({
   getCount: () => items.value.length,
 })
 
-const totalUnfiltered = computed(() => {
-  const fc = familyCounts.value
-  return Object.values(fc).reduce((s, v) => s + v, 0)
-})
-
 const isFiltered = computed(
   () =>
     searchQuery.value.trim() ||
-    familyFilter.value !== 'all' ||
+    isGenreFilterActive(genreFamilyValue.value) ||
     sortBy.value === 'liked' ||
     sortBy.value === 'disliked' ||
     sortBy.value === 'followed' ||
@@ -212,6 +239,19 @@ const isFiltered = computed(
 )
 
 const displayItems = computed(() => items.value)
+
+// Head « N / base » count. The base is the size of the whole artist corpus,
+// « Autre » INCLUDED (C16: the default listing hides it, so its total can't be
+// reused as the base) — fetched once on mount (limit=1, include_other=true).
+const totalUnfiltered = ref(0)
+async function fetchBaseCount() {
+  try {
+    const { data } = await api.get('/api/artists/', { params: { limit: 1, include_other: true } })
+    totalUnfiltered.value = data.total
+  } catch {
+    /* the head keeps its last known base */
+  }
+}
 
 function toggleNoDeezer() {
   noDeezer.value = !noDeezer.value
@@ -229,22 +269,15 @@ function clearGenre() {
 // The opinion facets resolve their id set from the opinions store and fire ONE
 // non-paginated request (limit 100), writing the shared refs. `capped` flags a
 // truncated list so the head can show « 100 premiers affichés ». Artists carries
-// no « à explorer » facet, so no exclude_ids variant. familyCounts is a view
-// specific field fed through onData.
+// no « à explorer » facet, so no exclude_ids variant.
 const opinionOneShot = useOpinionOneShot({
   endpoint: '/api/artists/',
   kind: 'artist',
   refs: { items, total, hasMore, loading },
   buildParams: () => {
-    const p = { sort: 'alpha', limit: 100, offset: 0 }
-    if (familyFilter.value !== 'all') p.family = familyFilter.value
+    const p = { sort: 'alpha', limit: 100, offset: 0, ...filterParams() }
     if (searchQuery.value.trim()) p.q = searchQuery.value.trim()
-    if (noDeezer.value) p.no_deezer = true
-    if (genreFilter.value) p.genre = genreFilter.value
     return p
-  },
-  onData: (data) => {
-    familyCounts.value = data.pillarCounts || {}
   },
 })
 const { capped } = opinionOneShot
@@ -254,14 +287,17 @@ const isOpinionSortActive = computed(() => sortBy.value === 'liked' || sortBy.va
 // Normal sorts (incl. « followed » via extraParams) go through the shared
 // paginated list; opinion filters (liked/disliked) go through the one-shot.
 async function fetchArtists(reset = true) {
-  if (!isOpinionSortActive.value) return fetch(reset)
+  if (!isOpinionSortActive.value) {
+    await fetch(reset)
+    return
+  }
   if (!reset) return // no pagination for opinion filters
   return opinionOneShot.run(sortBy.value)
 }
 
 // -- Sort, family, « Sans Deezer » & genre: immediate reload --
 watch(sortBy, () => fetchArtists(true))
-watch(familyFilter, () => fetchArtists(true))
+watch([famCsv, otherFlag], () => fetchArtists(true))
 watch(noDeezer, () => fetchArtists(true))
 watch(genreFilter, () => fetchArtists(true))
 
@@ -270,6 +306,7 @@ onMounted(() => {
     initialFetch: () => fetchArtists(true),
     hydrate: (count) => (isOpinionSort() ? fetchArtists(true) : fetchUpTo(count)),
   })
+  fetchBaseCount()
 })
 
 // Cached return under <KeepAlive>: reactivated (no onMounted), rows/filters still
@@ -319,19 +356,19 @@ onActivated(() => {
   flex-wrap: wrap;
 }
 
-/* -- Tools row: FamilyChips + « Sans Deezer » toggle -- */
+/* -- Tools row: family filter + « Sans Deezer » toggle -- */
 .tools-row {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
   padding: 0 var(--page-px) var(--space-4);
 }
-.tools-row :deep(.fam-chips) {
+.fam-filter {
   flex: 1;
   min-width: 0;
-  padding: 0;
+  padding-top: var(--space-1);
 }
-/* Contextual genre chip (D8) sits before the pillar chips, never shrinks. */
+/* Contextual genre chip (D8) sits before the family filter, never shrinks. */
 .genre-chip {
   flex: none;
 }

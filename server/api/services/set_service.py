@@ -15,6 +15,7 @@ from trackid.reliability import set_reliable
 from utils import like_escape
 
 from services.catalog_service import catalog_visible
+from services.genre_canonical_service import hides_other, not_other
 from services.genre_service import aggregate_top_genres, ensure_pillar_cache
 
 # Style filter = DOMINANCE, not mere presence. A DJ set spans many styles, so
@@ -69,11 +70,17 @@ async def list_sets(
     tracks_max: int | None,
     limit: int,
     offset: int,
+    families: list[str] | None = None,
+    include_other: bool = True,
 ) -> SetListResponse:
     """Enriched, filtered and sorted listing of root sets (parent-less), each
     carrying its total/identified track counts, ordered artists and dominant
     deduced genres. ``ids``/``exclude_ids``/``genres`` arrive already parsed by
-    the router (mirrors ``watchlist_service.browse``)."""
+    the router (mirrors ``watchlist_service.browse``).
+
+    C16: ``families`` filters on the set's dominant canonical family
+    (``sets.genre_family``); ``include_other=False`` (the public route default)
+    hides the « mostly Autre » sets, never a mixed/unclassified one (NULL)."""
     # Warm the pillar cache up front (mirrors get_set_detail): its loader rolls
     # the session back on failure, so it must run BEFORE we hold any ORM row.
     await ensure_pillar_cache(db)
@@ -166,6 +173,12 @@ async def list_sets(
     # so `total` honours it.
     if channel:
         stmt = stmt.where(DJSet.channel_canonical == channel)
+
+    # C16 dominant canonical family. Applied to stmt so `total` honours it.
+    if families:
+        stmt = stmt.where(DJSet.genre_family.in_(families))
+    if hides_other(families, include_other):
+        stmt = stmt.where(not_other(DJSet.genre_family))
 
     # Track-count bounds — total_tracks is an aggregate, so these are HAVING
     # clauses (AND-ed with the identified>0 gate above).
@@ -268,6 +281,7 @@ async def list_sets(
             styles=s.styles or [],
             channel_canonical=s.channel_canonical,
             event_date=s.event_date,
+            genre_family=s.genre_family,
         )
         for s, total_tracks, identified in rows
     ]

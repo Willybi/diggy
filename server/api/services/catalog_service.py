@@ -15,6 +15,7 @@ from sqlalchemy import String, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
+from services import genre_canonical_service
 from services.genre_service import ensure_pillar_cache, genre_pillar
 
 logger = logging.getLogger(__name__)
@@ -175,7 +176,21 @@ async def list_catalog(
     sort: str | None = None,
     order: str = "desc",
     catalog_ids: list[int] | None = None,
+    family: list[str] | None = None,
+    genre_id: list[int] | None = None,
+    include_other: bool = True,
 ):
+    """Paginated Explorer listing (also the canonical row builder of the Radar
+    trend rows, via ``catalog_ids``).
+
+    C16 canonical-genre filters: ``family`` (family keys), ``genre_id`` (taxonomy
+    ids, matched on the genre OR the sub-genre) and ``include_other``. When both
+    ``family`` and ``genre_id`` are given they combine as a UNION (a row in one of
+    the families OR carrying one of the ids); ``other`` in ``family`` is worth
+    ``include_other=True`` and brings the « Autre » rows into that union. The service
+    default ``include_other=True`` keeps internal callers unchanged; the public
+    route defaults it to False (« Autre » hidden, unclassified always shown).
+    """
     from models import (
         Artist,
         CatalogArtist,
@@ -306,6 +321,18 @@ async def list_catalog(
         query = query.where(
             CatalogEntry.label.ilike(f"%{like_escape(label)}%", escape="\\")
         )
+    # C16 canonical genre filters: family ∪ genre ids (see the docstring).
+    genre_pred = genre_canonical_service.genre_selection_predicate(
+        family,
+        genre_id,
+        family_col=CatalogEntry.genre_family,
+        genre_col=CatalogEntry.genre_id,
+        sub_genre_col=CatalogEntry.sub_genre_id,
+    )
+    if genre_pred is not None:
+        query = query.where(genre_pred)
+    if genre_canonical_service.hides_other(family, include_other):
+        query = query.where(genre_canonical_service.not_other(CatalogEntry.genre_family))
 
     await ensure_pillar_cache(db)
 
@@ -349,6 +376,7 @@ async def list_catalog(
     rows = result.all()
 
     page_ids = [row[0].id for row in rows]
+    taxonomy = await genre_canonical_service.load_taxonomy(db) if page_ids else {}
     artists_by_catalog: dict[int, list] = defaultdict(list)
     nb_playlists_by_id: dict[int, int] = {}
     nb_sets_by_id: dict[int, int] = {}
@@ -465,13 +493,18 @@ async def list_catalog(
                 trend_score_10=round(t_score_10, 1) if t_score_10 is not None else None,
                 artist_id=art_id,
                 artists=entry_artists,
+                **genre_canonical_service.genre_block(entry, taxonomy),
             )
         )
 
     return CatalogList(total=total, items=entries)
 
 
-async def get_detail(db: AsyncSession, catalog_id: int, user_id: int | None):
+async def get_detail(
+    db: AsyncSession, catalog_id: int, user_id: int | None, is_admin: bool = False
+):
+    """Track Detail. ``is_admin`` adds the admin-only canonical-genre fields
+    (confidence, forced, AI flag) — None for every other viewer."""
     from models import (
         Artist,
         CatalogArtist,
@@ -670,6 +703,10 @@ async def get_detail(db: AsyncSession, catalog_id: int, user_id: int | None):
         for g in (entry.genres or [])
         for p, d in [genre_pillar(g)]
     ]
+    taxonomy = await genre_canonical_service.load_taxonomy(db)
+    canonical = genre_canonical_service.genre_block(entry, taxonomy)
+    if is_admin:
+        canonical.update(genre_canonical_service.admin_genre_block(entry))
 
     return CatalogDetailOut(
         id=entry.id,
@@ -702,6 +739,7 @@ async def get_detail(db: AsyncSession, catalog_id: int, user_id: int | None):
         set_appearances=set_appearances,
         same_artist_tracks=same_artist,
         tags=ut_tags,
+        **canonical,
     )
 
 

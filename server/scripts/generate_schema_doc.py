@@ -85,7 +85,7 @@ DOMAIN_ORDER: list[tuple[str, list[str]]] = [
     ),
     (
         "Genres",
-        ["genre_nodes", "genre_edges", "genre_mappings"],
+        ["genre_taxonomy", "genre_nodes", "genre_edges", "genre_mappings"],
     ),
     (
         "System",

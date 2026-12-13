@@ -106,4 +106,69 @@ describe('AdminCoverage', () => {
     await flushPromises()
     expect(wrapper.findComponent(CoverageBars).exists()).toBe(true)
   })
+
+  // C16 L12 — section « Genres » lue du bloc `genres` du dernier snapshot.
+  it('renders the Genres section (source tiles + dominant families) when the block is present', async () => {
+    const r = statusResponse()
+    r.status.latest_snapshot.payload.genres = {
+      beatport: 800,
+      admin: 3,
+      model_electronic: 120,
+      model_other: 40,
+      unclassified_evaluated: 25,
+      never_evaluated: 12,
+      set_families: { techno: 50, house: 70, none: 5 },
+      artist_families: { trance: 9, none: 0 },
+    }
+    apiMock.get.mockResolvedValue({ data: r })
+    const wrapper = mount(AdminCoverage)
+    await flushPromises()
+
+    const section = wrapper.find('[data-test="genres"]')
+    expect(section.exists()).toBe(true)
+    expect(section.text()).toContain('Genres')
+    const tiles = section.findAllComponents(StatTile)
+    const byLabel = Object.fromEntries(tiles.map((t) => [t.props('label'), t.props('value')]))
+    expect(byLabel['Beatport']).toBe('800')
+    expect(byLabel['Modèle · électro']).toBe('120')
+    expect(byLabel['Modèle · Autre']).toBe('40')
+    expect(byLabel['Non classés']).toBe('25')
+    expect(byLabel['Jamais évalués']).toBe('12')
+
+    const blocks = section.findAll('.fam-block')
+    expect(blocks).toHaveLength(2)
+    // Sets sorted by volume, « none » labelled, zero rows dropped.
+    expect(blocks[0].findAll('.fam-label').map((l) => l.text())).toEqual([
+      'House',
+      'Techno',
+      'Sans famille dominante',
+    ])
+    expect(blocks[0].find('.fam-row').attributes('data-gfam')).toBe('house')
+    expect(blocks[1].findAll('.fam-label').map((l) => l.text())).toEqual(['Trance'])
+    expect(section.find('[data-test="genres-empty"]').exists()).toBe(false)
+  })
+
+  it('shows « pas encore mesuré » when the snapshot has no genres block', async () => {
+    apiMock.get.mockResolvedValue({ data: statusResponse() })
+    const wrapper = mount(AdminCoverage)
+    await flushPromises()
+
+    const section = wrapper.find('[data-test="genres"]')
+    expect(section.exists()).toBe(true)
+    expect(section.find('[data-test="genres-empty"]').text()).toContain('Pas encore mesuré')
+    expect(section.findAllComponents(StatTile)).toHaveLength(0)
+  })
+
+  it('reads a partial genres block defensively (missing counters → —)', async () => {
+    const r = statusResponse()
+    r.status.latest_snapshot.payload.genres = { beatport: 10 }
+    apiMock.get.mockResolvedValue({ data: r })
+    const wrapper = mount(AdminCoverage)
+    await flushPromises()
+
+    const tiles = wrapper.find('[data-test="genres"]').findAllComponents(StatTile)
+    const admin = tiles.find((t) => t.props('label') === 'Admin')
+    expect(admin.props('value')).toBe('—')
+    expect(wrapper.findAll('.fam-empty')).toHaveLength(2)
+  })
 })

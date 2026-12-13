@@ -42,6 +42,8 @@ CRON_SCHEDULES = {
     "workers.tasks.refresh_beatport_token": "40 */6 * * *",
     "workers.tasks.discover_playlists": "0 9 * * 6",
     "workers.tasks.ingest_beatport_charts": "20 1 * * *",
+    "workers.tasks.classify_new_genres": "15 6 * * *",
+    "workers.tasks.recompute_genre_families": "50 6 * * *",
 }
 
 

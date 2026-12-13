@@ -86,13 +86,25 @@ def _key_to_camelot(key_name: str | None) -> str | None:
     return _KEY_TO_CAMELOT.get(key_name)
 
 
+def _named_ref(obj) -> dict | None:
+    """``{"id", "name"}`` of an API v4 genre / sub-genre object, else None."""
+    if not isinstance(obj, dict):
+        return None
+    if obj.get("id") is None and not obj.get("name"):
+        return None
+    return {"id": obj.get("id"), "name": obj.get("name")}
+
+
 def _normalize_api_track(raw: dict) -> dict:
     """Normalize an API v4 track to the dict ``enrich_from_beatport`` consumes.
 
     Same output shape as the scrape era (``id, name, mix_name, artists, bpm,
     key`` as a Camelot string, ``isrc, label, genre, release{name, label,
     image.dynamic_uri}, publish_date, length_ms``), so the enrichment write path
-    and every cached/bundled payload stay unchanged.
+    and every cached/bundled payload stay unchanged. C16 added (additively) the
+    genre ``id`` next to its ``name`` and a ``sub_genre`` ``{"id", "name"}``
+    (None when absent); a payload produced before carries neither and stays
+    accepted everywhere.
     """
     release = raw.get("release") or {}
     # The label lives under release.label; tolerate a top-level one too.
@@ -122,7 +134,10 @@ def _normalize_api_track(raw: dict) -> dict:
         "key": camelot,
         "isrc": raw.get("isrc"),
         "label": {"name": label_name} if label_name else None,
-        "genre": {"name": genre_obj.get("name")} if genre_obj.get("name") else None,
+        # C16 — the ids are kept (additive: ``genre["name"]`` is unchanged) so the
+        # enrichment can write the canonical genre from the taxonomy.
+        "genre": _named_ref(genre_obj),
+        "sub_genre": _named_ref(raw.get("sub_genre")),
         "release": {
             "name": release.get("name"),
             "label": {"name": label_name} if label_name else None,

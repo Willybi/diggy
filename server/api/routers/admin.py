@@ -17,6 +17,7 @@ from models import (
     User,
 )
 from schemas import (
+    AiFlagIn,
     ArtistCandidateListOut,
     ArtistChannelResolveOut,
     ArtistDeezerIn,
@@ -24,6 +25,8 @@ from schemas import (
     ArtistFlagOut,
     AuditLogResponse,
     BacklogResponse,
+    CatalogGenreBlockOut,
+    CatalogGenreIn,
     ChannelCandidateDismissIn,
     ChannelCandidateListOut,
     ChannelCreateIn,
@@ -74,6 +77,7 @@ from services import (
     channel_proposal_service,
     channel_service,
     cohort_service,
+    genre_canonical_service,
     genre_service,
     monitoring_service,
     playlist_discovery_service,
@@ -539,6 +543,85 @@ async def enrich_single_beatport(
             "Beatport indisponible : authentification impossible, "
             "voir Admin › Système › Santé",
         )
+
+
+# ---------- Canonical genre of a track (C16, Track Detail) ----------
+
+
+@router.patch("/catalog/{catalog_id}/genre", response_model=CatalogGenreBlockOut)
+async def set_catalog_genre(
+    catalog_id: int,
+    body: CatalogGenreIn,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Admin genre correction. An electronic genre is chosen by ``genre_id`` (the
+    family follows); ``family`` alone only for ``other`` (+ optional ``detail``).
+    A Beatport genre is replaced only with ``force`` (→ stored forced), else 409."""
+    try:
+        block = await genre_canonical_service.set_admin_genre(
+            db,
+            catalog_id,
+            genre_id=body.genre_id,
+            sub_genre_id=body.sub_genre_id,
+            family=body.family,
+            detail=body.detail,
+            force=body.force,
+        )
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except genre_canonical_service.GenreConflictError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    await _audit(
+        db, admin, "catalog_genre_set", "catalog", catalog_id,
+        body.model_dump(exclude_unset=True),
+    )
+    await db.commit()
+    return block
+
+
+@router.delete("/catalog/{catalog_id}/genre", response_model=CatalogGenreBlockOut)
+async def clear_catalog_genre(
+    catalog_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Remove the admin genre correction (forced included). The track becomes
+    eligible again for the nightly genre model. No-op on a non-admin genre."""
+    try:
+        block, changed = await genre_canonical_service.clear_admin_genre(db, catalog_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+    await _audit(
+        db, admin, "catalog_genre_clear", "catalog", catalog_id, {"changed": changed}
+    )
+    await db.commit()
+    return block
+
+
+@router.post("/catalog/{catalog_id}/ai-flag", response_model=CatalogGenreBlockOut)
+async def flag_catalog_ai(
+    catalog_id: int,
+    body: AiFlagIn,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Set / remove the « musique IA » marker — a marker only, never a masking
+    (the anti-AI policy is a separate chantier)."""
+    try:
+        block = await genre_canonical_service.set_ai_flag(db, catalog_id, body.flagged)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+    await _audit(
+        db, admin, "catalog_ai_flag", "catalog", catalog_id, {"flagged": body.flagged}
+    )
+    await db.commit()
+    return block
 
 
 # ---------- Genres ----------

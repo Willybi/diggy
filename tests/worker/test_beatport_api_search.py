@@ -182,7 +182,10 @@ class TestTrackSearchNormalisation:
             "key": "8A",
             "isrc": "GBAAA2400001",
             "label": {"name": "Future Sounds"},
-            "genre": {"name": "House"},
+            # C16: genre id kept + sub_genre added (additive). The fixture's
+            # sub_genre carries no id → id None.
+            "genre": {"id": 5, "name": "House"},
+            "sub_genre": {"id": None, "name": "Melodic House & Techno"},
             "release": {
                 "name": "Neon Dreams EP",
                 "label": {"name": "Future Sounds"},

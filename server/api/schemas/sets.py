@@ -30,6 +30,8 @@ class SetListItemOut(BaseModel):
     # event date parsed from the title (the UI prefers it over played_date).
     channel_canonical: Optional[str] = None
     event_date: Optional[date] = None
+    # C16 dominant canonical family (None = mixed / unclassified).
+    genre_family: Optional[str] = None
 
     model_config = {"from_attributes": True}
 
@@ -83,6 +85,8 @@ class DJSetOut(BaseModel):
     # C13.e derived metadata (inherited by DJSetDetailOut).
     channel_canonical: Optional[str] = None
     event_date: Optional[date] = None
+    # C16 dominant canonical family (None = mixed / unclassified).
+    genre_family: Optional[str] = None
 
     model_config = {"from_attributes": True}
 

@@ -103,11 +103,22 @@ def _feed_passes_filters(
     year_max,
     label,
     in_lib,
+    family=None,
+    genre_id=None,
+    include_other=True,
 ) -> bool:
     """In-memory filter over a union row, mirroring ``list_catalog`` semantics.
 
     A NULL value never satisfies a bound (same as the SQL ``>=``/``<=`` there).
+    The C16 canonical-genre filters share their in-memory twin with the service
+    (``genre_canonical_service.item_passes_genre_filters``).
     """
+    from services.genre_canonical_service import item_passes_genre_filters
+
+    if not item_passes_genre_filters(
+        item, family=family, genre_id=genre_id, include_other=include_other
+    ):
+        return False
     if search:
         # X4.h: in-memory twin of the SQL space-insensitive match (title + artist).
         if not space_insensitive_contains(search, item.title, item.artist):
@@ -181,6 +192,9 @@ async def list_bi_score(
     skip: int = 0,
     limit: int = 50,
     redis=None,
+    family: list[str] | None = None,
+    genre_id: list[int] | None = None,
+    include_other: bool = True,
 ):
     """Bi-score radar feed: merge "Tendance" (radar_trends) and "Pour toi" (C4
     reco) by ``catalog_id`` into one paginated, filterable, sortable list.
@@ -188,12 +202,21 @@ async def list_bi_score(
     The union is bounded (top of each trend family + global head, plus the ≤100
     personal recos), merged and ranked in memory. DB reads run sequentially on
     the one session — never gather several ``db.execute`` on the same session.
+
+    C16: ``family`` / ``genre_id`` / ``include_other`` filter BOTH the trend and
+    the reco rows (in memory, like the other filters) — ``family`` and
+    ``genre_id`` together are a UNION, as in ``list_catalog``; the service default
+    ``include_other=True`` is overridden to False by the public route.
     """
     from models import CatalogEntry, RadarTrend
     from schemas import RadarFeedItem, RadarFeedList
     from sqlalchemy import and_, or_
 
-    from services import catalog_service, recommendation_service
+    from services import (
+        catalog_service,
+        genre_canonical_service,
+        recommendation_service,
+    )
 
     # 1. "Pour toi" — sequential first (uses this same session). Empty at cold
     #    start; capped at 100 by the reco service.
@@ -238,12 +261,21 @@ async def list_bi_score(
     union_ids = list(trend_items.keys()) + [
         cid for cid in reco_items if cid not in trend_items
     ]
+    # C16: the reco items may come from a Redis cache written before the genre
+    # fields existed (or before a reclassification) — re-read their canonical
+    # genre from the DB (one bounded query, ≤100 ids) so the genre filters below
+    # see the current value.
+    reco_genres = await genre_canonical_service.genre_blocks_for_ids(
+        db, [cid for cid in reco_items if cid not in trend_items]
+    )
     items: list = []
     for cid in union_ids:
         base = trend_items.get(cid) or reco_items[cid]
         data = base.model_dump()
         if cid not in trend_items:
             data["trend_score_10"] = None
+            if cid in reco_genres:
+                data.update(reco_genres[cid])
         if cid in reco_by_id and max_reco > 0:
             data["reco_score_10"] = round(reco_by_id[cid] / max_reco * 10, 1)
         else:
@@ -266,6 +298,7 @@ async def list_bi_score(
             duration_min=duration_min, duration_max=duration_max,
             has_preview=has_preview, avis=avis,
             year_min=year_min, year_max=year_max, label=label, in_lib=in_lib,
+            family=family, genre_id=genre_id, include_other=include_other,
         )
     ]
     total = len(filtered)

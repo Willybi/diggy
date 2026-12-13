@@ -88,6 +88,14 @@
     <div class="ac-body">
       <div class="ac-name">{{ stripDisambiguationNumber(artist.name) }}</div>
       <div class="ac-genres">
+        <!-- C16 dominant canonical family (opt-in, Artistes listing) — nothing
+             when mixed / unknown; « Autre » renders grey. -->
+        <GenreTag
+          v-if="showFamily && artist.genre_family"
+          class="ac-family"
+          :track="{ genre_family: artist.genre_family }"
+          compact
+        />
         <RouterLink
           v-for="g in displayGenres"
           :key="g.name"
@@ -128,6 +136,7 @@ import { stripDisambiguationNumber } from '../utils/artistSplit.js'
 import { useAudioPlayer } from '../stores/audioPlayer'
 import { useOpinionsStore } from '../stores/opinions.js'
 import StyleTag from './StyleTag.vue'
+import GenreTag from './GenreTag.vue'
 import LikeDislike from './LikeDislike.vue'
 import AddToCollectionButton from './AddToCollectionButton.vue'
 import NavCover from './NavCover.vue'
@@ -137,6 +146,9 @@ const props = defineProps({
   // Opt-in "add to a collection" icon (top-right, hover-revealed). The parent view
   // sets it to auth.isAuthenticated — a guest never sees it.
   collectible: { type: Boolean, default: false },
+  // Opt-in C16 dominant-family badge before the style tags (ArtistsView only, so
+  // the other hosts — Hub, Genre Detail… — keep their card unchanged).
+  showFamily: { type: Boolean, default: false },
 })
 
 const player = useAudioPlayer()
@@ -587,6 +599,9 @@ function onCoverError(e) {
   text-decoration: none;
   display: inline-flex;
 }
+.ac-family {
+  flex: none;
+}
 .ac-genre-link :deep(.style-tag) {
   min-width: 0;
   max-width: 100%;
@@ -680,7 +695,7 @@ function onCoverError(e) {
     margin-left: 0;
     justify-content: center;
   }
-  .ac-genre-link:nth-child(2) {
+  .ac-genre-link:nth-of-type(2) {
     display: none;
   }
 }

@@ -880,6 +880,11 @@ async def _build_result_items(
         ).all()
         in_lib_ids = {r[0] for r in lib_rows}
 
+    # C16 canonical genre names: process-cached taxonomy, no per-row join.
+    from services.genre_canonical_service import genre_block, load_taxonomy
+
+    taxonomy = await load_taxonomy(db)
+
     results: list[dict] = []
     for cand_id, score, components, available in winners:
         entry = entries_by_id.get(cand_id)
@@ -917,6 +922,7 @@ async def _build_result_items(
                 "album_id": album_by_id.get(entry.id),
                 "artist_id": entry_artists[0].id if entry_artists else None,
                 "artists": [a.model_dump() for a in entry_artists],
+                **genre_block(entry, taxonomy),
                 "similarity": SimilarityBlock(
                     score=round(score, 4),
                     components=SimilarityComponents(

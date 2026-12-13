@@ -1,13 +1,17 @@
 """
-Celery tasks for genre reclassification.
+Celery tasks for genre reclassification (raw ``catalog.genres``) and, since C16
+L7, the nightly canonical-genre classification of new tracks
+(``classify_new_genres``).
 """
 
 import asyncio
 import logging
 import os
 import sys
+import time
 
 from workers.celery_app import celery_app
+from workers.sentry_cron import cron_monitored
 
 logger = logging.getLogger(__name__)
 
@@ -476,3 +480,253 @@ def reclassify_genres_error(self, request, exc, traceback):
         r.delete(RECLASSIFY_LOCK_KEY)
     except Exception as e:
         logger.warning("Failed to release reclassify lock in errback: %s", e)
+
+
+# ── C16 L7 — nightly canonical-genre classification of new tracks ─────────────
+#
+# The C16 statistical model (invariant #5: no LLM) gives a canonical genre to the
+# tracks without a Beatport genre. The stock is caught up by the OPS script
+# scripts/classify_genres.py (audio neighbours computed on the operator's PC); this
+# task is the FIL DE L'EAU: a bounded nightly run over the tracks never evaluated
+# (newest first), then the unclassified ones evaluated more than
+# GENRE_MODEL_RETRY_DAYS ago — same shared chain (workers.genre_classify), with the
+# audio neighbours from pgvector (~0.6 s per embedded track → ~1000 tracks ≈ 10 min).
+# Queue "celery": no external API.
+
+CLASSIFY_GENRES_LOCK_KEY = "lock:classify_genres"
+# Soft limit shared by the decorator AND the AV9 deadline guard (never read
+# task.soft_time_limit at runtime). 30 min = 3× the expected ~10 min run.
+CLASSIFY_GENRES_SOFT_TIME_LIMIT = 1800
+CLASSIFY_GENRES_TIME_LIMIT = 2100
+# TTL strictly above the time_limit; a short TTL heals a deploy-orphaned lock
+# before the next night.
+CLASSIFY_GENRES_LOCK_TTL = int(os.environ.get("GENRE_CLASSIFY_LOCK_TTL", "2400"))
+# AV9 margin: covers the worst batch (100 tracks × ~0.6 s of KNN + signals).
+CLASSIFY_GENRES_DEADLINE_MARGIN = int(
+    os.environ.get("GENRE_CLASSIFY_DEADLINE_MARGIN", "180")
+)
+DEFAULT_GENRE_CLASSIFY_NIGHTLY_BUDGET = 1000
+DEFAULT_GENRE_CLASSIFY_BATCH = 100
+DEFAULT_GENRE_MODEL_RETRY_DAYS = 30
+
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
+
+@celery_app.task(
+    name="workers.tasks.classify_new_genres",
+    bind=True,
+    # NO autoretry_for: SoftTimeLimitExceeded IS an Exception (CLAUDE.md); the
+    # broker re-delivers a crash once, the lock + budget bound the run.
+    soft_time_limit=CLASSIFY_GENRES_SOFT_TIME_LIMIT,
+    time_limit=CLASSIFY_GENRES_TIME_LIMIT,
+)
+@cron_monitored(
+    "workers.tasks.classify_new_genres", time_limit=CLASSIFY_GENRES_TIME_LIMIT
+)
+def classify_new_genres(self, budget: int = 0):
+    """Classify the new tracks with the C16 genre model (single-instance)."""
+    import redis as redis_lib
+
+    sys.path.insert(0, "/app")
+    from workers.celery_app import REDIS_URL
+
+    r = redis_lib.from_url(REDIS_URL, decode_responses=True)
+    if not r.set(
+        CLASSIFY_GENRES_LOCK_KEY, self.request.id, nx=True, ex=CLASSIFY_GENRES_LOCK_TTL
+    ):
+        holder = r.get(CLASSIFY_GENRES_LOCK_KEY)
+        logger.warning("classify_new_genres already running (task %s), skipping", holder)
+        return {"skipped": "already_running", "holder": holder}
+    try:
+        return _run_classify_new_genres(self, budget)
+    finally:
+        if r.get(CLASSIFY_GENRES_LOCK_KEY) == self.request.id:
+            r.delete(CLASSIFY_GENRES_LOCK_KEY)
+
+
+def _run_classify_new_genres(task, budget: int = 0):
+    from celery.exceptions import SoftTimeLimitExceeded
+    from sqlalchemy.orm import Session
+    from workers.crawl_logger import CrawlLogger, silent_failure_reason
+    from workers.db import get_engine
+    from workers.genre_classifier import load_model
+    from workers.genre_classify import (
+        new_run_stats,
+        run_classify_batches,
+        run_stats_for_log,
+        select_classify_worklist,
+    )
+    from workers.shutdown import make_shutdown_check
+
+    engine = get_engine()
+    deadline = (
+        time.monotonic()
+        + CLASSIFY_GENRES_SOFT_TIME_LIMIT
+        - CLASSIFY_GENRES_DEADLINE_MARGIN
+    )
+    stop_requested = make_shutdown_check(getattr(task.request, "hostname", None))
+
+    def should_stop():
+        if stop_requested():
+            return "shutdown"
+        if time.monotonic() >= deadline:
+            return "deadline"
+        return None
+
+    with Session(engine) as log_session:
+        with CrawlLogger(
+            log_session,
+            task_type="classify_genres",
+            source="model",
+            celery_task_id=task.request.id,
+        ) as clog:
+            stats = new_run_stats()
+            stats["model_missing"] = 0
+            stats["soft_limit_hit"] = False
+
+            model = load_model()
+            if model is None:
+                # Not deployed / unreadable / incompatible: a quiet no-op (the
+                # warning is in the logs, no Sentry alert every night).
+                logger.warning(
+                    "classify_new_genres: no valid genre model, nothing classified"
+                )
+                stats["model_missing"] = 1
+                result = run_stats_for_log(stats)
+                clog.set_stats(result)
+                return result
+
+            nightly = _env_int(
+                "GENRE_CLASSIFY_NIGHTLY_BUDGET", DEFAULT_GENRE_CLASSIFY_NIGHTLY_BUDGET
+            )
+            effective = min(budget, nightly) if budget and budget > 0 else nightly
+            batch_size = _env_int("GENRE_CLASSIFY_BATCH", DEFAULT_GENRE_CLASSIFY_BATCH)
+            retry_days = _env_int(
+                "GENRE_MODEL_RETRY_DAYS", DEFAULT_GENRE_MODEL_RETRY_DAYS
+            )
+
+            try:
+                with Session(engine) as session:
+                    fresh, retry = select_classify_worklist(
+                        session, budget=effective, retry_days=retry_days
+                    )
+                    session.commit()  # end the read transaction before the batches
+                    run_classify_batches(
+                        session,
+                        model,
+                        fresh,
+                        retry,
+                        batch_size=batch_size,
+                        should_stop=should_stop,
+                        with_knn=True,
+                        reraise=(SoftTimeLimitExceeded,),
+                        stats=stats,
+                    )
+            except SoftTimeLimitExceeded:
+                # Committed batches are kept; the current one was rolled back.
+                stats["soft_limit_hit"] = True
+                logger.warning(
+                    "classify_new_genres hit soft time limit; partial stats kept"
+                )
+
+            result = run_stats_for_log(stats)
+            clog.set_stats(result)
+            reason = silent_failure_reason(
+                result, total=result["total"], errors=result["errors"]
+            )
+            if reason:
+                clog.mark_degraded(reason)
+    return result
+
+
+# ── C16 L8 — dominant genre family of sets and artists ────────────────────────
+#
+# Fills sets.genre_family / artists.genre_family from the tracks' canonical family
+# (workers.genre_dominance). Runs after classify_new_genres so the night's new
+# classifications are counted. Queue "celery": no external API.
+#
+# No AV9 per-batch deadline guard: the work is a handful of grouped statements (one
+# aggregation per source + chunked UPDATEs of the CHANGED rows only), not a loop of
+# external calls, and there is no partial state worth keeping mid-recompute — each of
+# the two recomputes is committed on its own. The soft time limit is a wide safety net
+# (expected run: well under a minute in prod).
+
+GENRE_FAMILIES_LOCK_KEY = "lock:genre_families"
+GENRE_FAMILIES_SOFT_TIME_LIMIT = 900
+GENRE_FAMILIES_TIME_LIMIT = 1200
+# TTL strictly above the time_limit (a deploy-orphaned lock heals before next night).
+GENRE_FAMILIES_LOCK_TTL = 1500
+
+
+@celery_app.task(
+    name="workers.tasks.recompute_genre_families",
+    bind=True,
+    # NO autoretry_for: SoftTimeLimitExceeded IS an Exception (CLAUDE.md).
+    soft_time_limit=GENRE_FAMILIES_SOFT_TIME_LIMIT,
+    time_limit=GENRE_FAMILIES_TIME_LIMIT,
+)
+@cron_monitored(
+    "workers.tasks.recompute_genre_families", time_limit=GENRE_FAMILIES_TIME_LIMIT
+)
+def recompute_genre_families(self):
+    """Recompute the dominant family of every set and artist (single-instance)."""
+    import redis as redis_lib
+
+    sys.path.insert(0, "/app")
+    from workers.celery_app import REDIS_URL
+
+    r = redis_lib.from_url(REDIS_URL, decode_responses=True)
+    if not r.set(
+        GENRE_FAMILIES_LOCK_KEY, self.request.id, nx=True, ex=GENRE_FAMILIES_LOCK_TTL
+    ):
+        holder = r.get(GENRE_FAMILIES_LOCK_KEY)
+        logger.warning(
+            "recompute_genre_families already running (task %s), skipping", holder
+        )
+        return {"skipped": "already_running", "holder": holder}
+    try:
+        return _run_recompute_genre_families(self)
+    finally:
+        if r.get(GENRE_FAMILIES_LOCK_KEY) == self.request.id:
+            r.delete(GENRE_FAMILIES_LOCK_KEY)
+
+
+def _run_recompute_genre_families(task):
+    from celery.exceptions import SoftTimeLimitExceeded
+    from sqlalchemy.orm import Session
+    from workers.crawl_logger import CrawlLogger
+    from workers.db import get_engine
+    from workers.genre_dominance import (
+        recompute_artist_families,
+        recompute_set_families,
+    )
+
+    engine = get_engine()
+    with Session(engine) as log_session:
+        with CrawlLogger(
+            log_session,
+            task_type="genre_families",
+            source="catalog",
+            celery_task_id=task.request.id,
+        ) as clog:
+            result = {"sets": None, "artists": None, "soft_limit_hit": False}
+            try:
+                with Session(engine) as session:
+                    result["sets"] = recompute_set_families(session)
+                    session.commit()
+                    result["artists"] = recompute_artist_families(session)
+                    session.commit()
+            except SoftTimeLimitExceeded:
+                # The sets pass is kept when it was committed; the artists pass
+                # in flight was rolled back (session closed) — next night redoes it.
+                result["soft_limit_hit"] = True
+                logger.warning(
+                    "recompute_genre_families hit soft time limit; partial stats kept"
+                )
+            clog.set_stats(result)
+    return result

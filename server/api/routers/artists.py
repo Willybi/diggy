@@ -10,7 +10,7 @@ from schemas import (
     FollowStateResponse,
     RandomTrackResponse,
 )
-from services import artist_service, following_service
+from services import artist_service, following_service, genre_canonical_service
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/artists", tags=["artists"])
@@ -28,13 +28,25 @@ async def list_artists(
     ids: str | None = Query(None, max_length=500),
     limit: int = Query(24, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    genre_family: str | None = Query(None, max_length=200),
+    include_other: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     user: User | None = Depends(get_current_user_optional),
 ):
+    """Artist listing. ``family`` is the historical PILLAR filter (house/techno/
+    …/autres, from the raw genres) and stays as is; the C16 canonical family
+    filter is therefore ``genre_family`` (CSV of family keys, unknown → 400).
+    ``include_other`` (default false) hides « mostly Autre » artists; a
+    ``genre_family`` containing ``other`` is worth ``include_other=true``."""
+    try:
+        families = genre_canonical_service.parse_family_csv(genre_family)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     return await artist_service.list_artists(
         db, _uid(user),
         sort=sort, family=family, genre=genre, q=q, no_deezer=no_deezer,
         followed=followed, ids=ids, limit=limit, offset=offset, dormant=dormant,
+        genre_family=families, include_other=include_other,
     )
 
 

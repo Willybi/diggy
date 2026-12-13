@@ -2860,13 +2860,57 @@ def _parse_release_date(value):
 
 
 async def _fetch_album_tracks(pool, album_id):
-    """Fetch a Deezer album's tracklist (track summaries: id, title, link).
+    """Fetch a Deezer album's tracklist (track summaries: id, title, link) AND
+    its genres, from the single ``/album/{id}`` call.
+
+    Returns ``(tracks, genres)``: ``genres`` is ``album_genres_from_payload(data)``
+    (None = payload carried no usable genre key, ``[]`` = Deezer has none) so the
+    caller can capture them on the Album row without an extra call (C16 L4).
     Raises DeezerHTTPError on an API failure so the caller can count it and move
     on (an outage on one album must not abort the whole run)."""
+    from workers.deezer_enrich import album_genres_from_payload
+
     data = await pool.deezer_get(f"/album/{album_id}")
     if not isinstance(data, dict) or data.get("error"):
-        return []
-    return (data.get("tracks") or {}).get("data") or []
+        return [], None
+    tracks = (data.get("tracks") or {}).get("data") or []
+    return tracks, album_genres_from_payload(data)
+
+
+def _capture_release_album_genres(session, deezer_album_id, genres):
+    """Pose the Deezer genres read by the release watch on the matching Album row
+    (C16 L4), once the row exists (created/linked by ``_crawl_track``).
+
+    Best-effort and sequential (no gather in the release loop): a missing row
+    (every track skipped / crawl failed) or a write error is a silent no-op —
+    the local ``worker/genre_backfill`` tool catches what is missed. Commits its
+    own small change so a later per-track rollback cannot undo it. Returns True
+    when the column changed.
+    """
+    if genres is None:
+        return False
+    try:
+        from models import Album
+        from sqlalchemy import select as sa_select
+
+        album = session.execute(
+            sa_select(Album).where(Album.deezer_album_id == str(deezer_album_id))
+        ).scalar_one_or_none()
+        if album is None:
+            return False
+        if album.deezer_genres is not None and list(album.deezer_genres) == genres:
+            return False
+        album.deezer_genres = list(genres)
+        session.commit()
+        return True
+    except Exception:
+        session.rollback()
+        logger.warning(
+            "check_followed_artists: album genres capture failed for album %s",
+            deezer_album_id,
+            exc_info=True,
+        )
+        return False
 
 
 class CrawlIsrcBlocked(Exception):
@@ -2988,6 +3032,7 @@ async def _check_releases(engine, artist_ids, now):
         "crawl_errors": 0,
         "isrc_blocked": 0,
         "errors": 0,
+        "album_genres_set": 0,
         "cohort_checked": 0,
         "deadline_hit": False,
     }
@@ -3089,7 +3134,9 @@ async def _check_releases(engine, artist_ids, now):
                         continue
 
                     try:
-                        tracks = await _fetch_album_tracks(pool, album_id)
+                        tracks, album_genres = await _fetch_album_tracks(
+                            pool, album_id
+                        )
                     except DeezerHTTPError as e:
                         stats["errors"] += 1
                         logger.warning(
@@ -3254,6 +3301,12 @@ async def _check_releases(engine, artist_ids, now):
                             # lock — discard this track and move on.
                             session.rollback()
                             stats["crawl_errors"] += 1
+
+                    # C16 L4: the /album/{id} payload above already carried the
+                    # genres — pose them on the Album row now that the track loop
+                    # has created/linked it (no extra Deezer call, best-effort).
+                    if _capture_release_album_genres(session, album_id, album_genres):
+                        stats["album_genres_set"] += 1
 
                 # The member was checked (albums fetched, all tracks processed)
                 # → advance its per-tier cadence.
@@ -3490,6 +3543,7 @@ def _run_check_followed_artists(task):
                 "isrc_blocked": 0,
                 "sets_found": 0,
                 "errors": 0,
+                "album_genres_set": 0,
                 "cohort_checked": 0,
                 "deadline_hit": False,
                 "budget": COHORT_WATCH_NIGHTLY_BUDGET,
@@ -3512,6 +3566,7 @@ def _run_check_followed_artists(task):
                 stats["crawl_errors"] = release_stats["crawl_errors"]
                 stats["isrc_blocked"] = release_stats["isrc_blocked"]
                 stats["errors"] = release_stats["errors"]
+                stats["album_genres_set"] = release_stats["album_genres_set"]
                 stats["cohort_checked"] = release_stats["cohort_checked"]
                 stats["deadline_hit"] = release_stats["deadline_hit"]
 

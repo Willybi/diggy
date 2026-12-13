@@ -66,11 +66,14 @@ _HEAVY_SLACK = timedelta(minutes=10)
 
 
 def _carry_forward_heavy(session, snapshot_model, now):
-    """Return (integrity, coverage, heavy_computed_at) to reuse, or None.
+    """Return (integrity, coverage, genres, heavy_computed_at) to reuse, or None.
 
     None (= recompute) when the interval is disabled, there is no previous
     snapshot, it predates AV14 (no heavy_computed_at / blocks missing or
-    malformed), or its heavy metrics are older than the interval.
+    malformed), or its heavy metrics are older than the interval. ``genres``
+    (C16 L7) is None when the previous snapshot predates it or carries a
+    malformed one: the caller then computes that block alone and keeps the
+    other carried values.
     """
     from sqlalchemy import select
 
@@ -96,7 +99,10 @@ def _carry_forward_heavy(session, snapshot_model, now):
         computed_at = computed_at.replace(tzinfo=timezone.utc)
     if now - computed_at >= timedelta(hours=HEAVY_METRICS_INTERVAL_HOURS) - _HEAVY_SLACK:
         return None
-    return integrity, coverage, stamp
+    genres = prev.get("genres")
+    if not isinstance(genres, dict):
+        genres = None
+    return integrity, coverage, genres, stamp
 
 # Sentry Cron monitor for this hourly heartbeat. If the check-in stops arriving
 # — i.e. the celery-queue worker (diggy_worker) died and stopped sampling, as
@@ -707,14 +713,90 @@ def _run_snapshot_backlogs():
             }
             return integrity, coverage
 
-        # AV14 — the two blocks above are the full-catalog scans Sentry flags as
+        def _compute_genre_metrics():
+            """C16 L7 — canonical genre coverage of the visible catalog
+            (``hidden_reason IS NULL``), one grouped pass: rows per source
+            (model split electronic / « Autre »), unclassified rows the model
+            already evaluated, and rows the model may write but never evaluated
+            (the classify_new_genres backlog). Full-catalog scan → heavy block."""
+            is_other = case((CatalogEntry.genre_family == "other", 1), else_=0)
+            never = case((CatalogEntry.genre_model_at.is_(None), 1), else_=0)
+            rows = session.execute(
+                select(
+                    CatalogEntry.genre_source,
+                    is_other,
+                    never,
+                    func.count(CatalogEntry.id),
+                )
+                .where(CatalogEntry.hidden_reason.is_(None))
+                .group_by(CatalogEntry.genre_source, is_other, never)
+            ).all()
+            genres = {
+                "beatport": 0,
+                "admin": 0,
+                "model_electronic": 0,
+                "model_other": 0,
+                "unclassified_evaluated": 0,
+                "never_evaluated": 0,
+            }
+            for source, other, never_seen, n in rows:
+                n = int(n)
+                if source in ("beatport", "admin"):
+                    genres[source] += n
+                elif source == "model":
+                    genres["model_other" if other else "model_electronic"] += n
+                    if never_seen:
+                        genres["never_evaluated"] += n
+                elif source is None:
+                    key = "never_evaluated" if never_seen else "unclassified_evaluated"
+                    genres[key] += n
+            genres.update(_compute_family_dominance())
+            return genres
+
+        def _compute_family_dominance():
+            """C16 L8 — dominant family counts written by recompute_genre_families:
+            reliable ROOT sets (what the set listings show) and visible artists,
+            per ``genre_family`` (NULL under ``"none"``). Two grouped passes."""
+            from models import Artist, DJSet
+            from trackid.reliability import set_reliable
+
+            def _by_family(rows):
+                out = {}
+                for family, n in rows:
+                    key = family if family is not None else "none"
+                    out[key] = out.get(key, 0) + int(n)
+                out.setdefault("none", 0)
+                return out
+
+            set_rows = session.execute(
+                select(DJSet.genre_family, func.count(DJSet.id))
+                .where(DJSet.parent_set_id.is_(None), set_reliable())
+                .group_by(DJSet.genre_family)
+            ).all()
+            artist_rows = session.execute(
+                select(Artist.genre_family, func.count(Artist.id))
+                .where(Artist.hidden_reason.is_(None))
+                .group_by(Artist.genre_family)
+            ).all()
+            return {
+                "set_families": _by_family(set_rows),
+                "artist_families": _by_family(artist_rows),
+            }
+
+        # AV14 — the blocks above are the full-catalog scans Sentry flags as
         # Slow DB Query every hour (DIGGY-APP-1V/1T). Reuse the previous
         # snapshot's values while they are fresher than the interval.
         carried = _carry_forward_heavy(session, MetricSnapshot, now)
         if carried is not None:
-            integrity, coverage, heavy_computed_at = carried
+            integrity, coverage, genres, heavy_computed_at = carried
+            if genres is None or "set_families" not in genres:
+                # First run after the C16 L7 (no block) or L8 (no family
+                # dominance counters) deploy: compute the genre block alone (the
+                # carried integrity/coverage keep their own stamp).
+                genres = _compute_genre_metrics()
         else:
             integrity, coverage = _compute_heavy_metrics()
+            genres = _compute_genre_metrics()
             heavy_computed_at = now.isoformat()
 
         payload = {
@@ -791,6 +873,13 @@ def _run_snapshot_backlogs():
             # .get() defensive.
             "integrity": integrity,
             "coverage": coverage,
+            # C16 L7 — canonical genre coverage (heavy block, recomputed with
+            # integrity/coverage). Keys: beatport, admin, model_electronic,
+            # model_other (visible rows per source), unclassified_evaluated,
+            # never_evaluated (model-writable rows never evaluated; a model row
+            # without a pass marker counts in both its family key and here).
+            # Additive key — readers stay .get() defensive.
+            "genres": genres,
             # AV14 — when integrity/coverage were last actually computed (ISO
             # UTC). Drives the carry-forward decision of the next run; a
             # carried-forward snapshot repeats the source run's timestamp.

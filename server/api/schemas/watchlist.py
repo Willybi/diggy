@@ -34,6 +34,8 @@ class WatchedEntityBrowseOut(WatchedEntityOut):
     followed: bool = False
     last_changed_at: Optional[datetime] = None
     top_genres: list[TopGenreOut] = []
+    # C16 dominant canonical family, computed on the fly (None = mixed / unclassified).
+    genre_family: Optional[str] = None
 
 
 class PlaylistTrackOut(BaseModel):

@@ -7,12 +7,14 @@ Used by:
 """
 
 import logging
-from datetime import date
+from datetime import date, datetime, timezone
 
 logger = logging.getLogger(__name__)
 
 
-def enrich_from_beatport(entry, bp_track: dict, s3=None, session=None) -> bool:
+def enrich_from_beatport(
+    entry, bp_track: dict, s3=None, session=None, taxonomy=None
+) -> bool:
     """Apply Beatport data to a CatalogEntry. Returns True if anything changed.
 
     X1/L2: when ``session`` is provided (sync worker context), a ``beatport_id``
@@ -20,6 +22,13 @@ def enrich_from_beatport(entry, bp_track: dict, s3=None, session=None) -> bool:
     into the pre-existing one, raising ``CatalogEntryMerged`` for the caller.
     ``session`` stays optional so the async single-enrich path (no sync merge)
     keeps calling without it.
+
+    C16: the canonical genre (``genre_id``/``sub_genre_id``/``genre_family``,
+    source ``beatport``) is written through ``workers.genre_authority`` when a
+    taxonomy map is available — ``taxonomy`` as given (the async path loads it
+    beforehand), else loaded from ``session``. No taxonomy (no session, empty
+    table) or a genre id unknown to it → no canonical genre, no error. A forced
+    admin genre is never overwritten (authority rule).
     """
     from services.image_service import BUCKET_CATALOG, ImageService
 
@@ -68,6 +77,22 @@ def enrich_from_beatport(entry, bp_track: dict, s3=None, session=None) -> bool:
         )
         if genre_name:
             entry.genres = [genre_name[:100]]
+            changed = True
+
+    # C16 — canonical genre from the Beatport taxonomy (authority rule applies).
+    # ``catalog.genres`` above stays the raw signal read by similarity/trends.
+    if taxonomy is None and session is not None:
+        from workers.genre_taxonomy import load_taxonomy_map
+
+        taxonomy = load_taxonomy_map(session)
+    if taxonomy:
+        from workers.genre_authority import apply_genre
+        from workers.genre_taxonomy import beatport_genre_values
+
+        values = beatport_genre_values(bp_track, taxonomy)
+        if values is not None and apply_genre(
+            entry, source="beatport", now=datetime.now(timezone.utc), **values
+        ):
             changed = True
 
     # Release date — fill only if missing

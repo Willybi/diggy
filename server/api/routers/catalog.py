@@ -17,7 +17,7 @@ from schemas import (
     PreviewUrlResponse,
     SimilarTrackOut,
 )
-from services import catalog_service, similarity_service
+from services import catalog_service, genre_canonical_service, similarity_service
 from services.genre_service import ensure_pillar_cache, genre_pillar
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,6 +36,15 @@ CatalogSortField = Literal[
 
 # Camelot notation: 1A..12A (minor) / 1B..12B (major)
 CamelotKey = Annotated[str, StringConstraints(pattern=r"^(1[0-2]|[1-9])[AB]$")]
+
+
+def _parse_genre_filters(family: str | None, genre_id: str | None):
+    """Parse the C16 ``family`` / ``genre_id`` CSV params (shared with Radar)."""
+    try:
+        families = genre_canonical_service.parse_family_csv(family)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return families, genre_canonical_service.parse_genre_id_csv(genre_id)
 
 
 @router.get("/genres", response_model=list[CatalogGenreItem])
@@ -78,9 +87,19 @@ async def list_catalog(
     label: str | None = Query(None, max_length=200),
     sort: CatalogSortField | None = Query(None),
     order: Literal["asc", "desc"] | None = Query("desc"),
+    family: str | None = Query(None, max_length=200),
+    genre_id: str | None = Query(None, max_length=500),
+    include_other: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     user: User | None = Depends(get_current_user_optional),
 ):
+    """Explorer listing. C16: ``family`` (CSV of family keys, unknown → 400),
+    ``genre_id`` (CSV of taxonomy ids, genre OR sub-genre) and ``include_other``
+    (default false: « Autre » tracks hidden, unclassified ones always shown; a
+    ``family`` containing ``other`` is worth ``include_other=true``). ``family``
+    and ``genre_id`` together are a UNION: a track in one of the families OR
+    carrying one of the genre ids."""
+    families, genre_ids = _parse_genre_filters(family, genre_id)
     return await catalog_service.list_catalog(
         db, _uid(user),
         skip=skip, limit=limit, in_lib=in_lib,
@@ -90,6 +109,7 @@ async def list_catalog(
         has_preview=has_preview, avis=avis,
         year_min=year_min, year_max=year_max, label=label,
         sort=sort, order=order or "desc",
+        family=families, genre_id=genre_ids, include_other=include_other,
     )
 
 
@@ -157,7 +177,9 @@ async def get_catalog_detail(
     user: User | None = Depends(get_current_user_optional),
 ):
     try:
-        return await catalog_service.get_detail(db, catalog_id, _uid(user))
+        return await catalog_service.get_detail(
+            db, catalog_id, _uid(user), is_admin=bool(getattr(user, "is_admin", False))
+        )
     except LookupError as e:
         raise HTTPException(404, str(e))
 

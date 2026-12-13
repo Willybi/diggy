@@ -83,6 +83,7 @@ from sqlalchemy.orm import Session
 # from an enrichment-built one (get-or-create by deezer_album_id, conservative
 # metadata top-up, idempotent link + cover upload). Never re-implement the rule.
 from workers.deezer_enrich import (
+    apply_album_genres,
     apply_album_release_metadata,
     link_catalog_album_from_hit,
 )
@@ -435,13 +436,20 @@ def topup_album_from_data(session, album, data):
     """Top up ONE existing album from its ``/album/{id}`` payload: conservative
     release metadata (record_type/release_date/label via L2's
     ``apply_album_release_metadata``, artist_id=None so the already-set artist is
-    untouched) + a one-shot cover upload. Returns ``(metadata_updated,
+    untouched) + the album genres (C16 L4, ``apply_album_genres``, best-effort)
+    + a one-shot cover upload. Returns ``(metadata_updated,
     cover_uploaded)``. Sync core, factored out so tests drive it without network.
     """
     meta_was_missing = album.record_type is None
     cover_was_missing = not album.has_artwork
     apply_album_release_metadata(session, data, artist_id=None)
     metadata_updated = meta_was_missing and album.record_type is not None
+    # C16 L4: the same payload carries the album genres — capture them for free
+    # (best-effort: a genre hiccup never costs the metadata/cover top-up).
+    try:
+        apply_album_genres(album, data)
+    except Exception:  # noqa: BLE001
+        logger.warning("album genres capture failed for album %s", album.id, exc_info=True)
 
     cover_uploaded = False
     if cover_was_missing:

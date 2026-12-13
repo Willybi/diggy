@@ -3,9 +3,18 @@
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from .common import ArtistRef, GenreRef
+
+
+class GenreTaxonomyRef(BaseModel):
+    """A canonical genre / sub-genre (genre_taxonomy row): id + display name."""
+
+    id: int
+    name: str
+
+    model_config = {"from_attributes": True}
 
 
 class CatalogEntryOut(BaseModel):
@@ -40,6 +49,13 @@ class CatalogEntryOut(BaseModel):
     source_kind: Optional[str] = None
     trend_rank: Optional[int] = None
     trend_score_10: Optional[float] = None
+    # C16 canonical genre (Beatport taxonomy). None = unclassified. genre_family
+    # 'other' = « Autre » (hidden by default on the lists, never deleted).
+    genre: Optional[GenreTaxonomyRef] = None
+    sub_genre: Optional[GenreTaxonomyRef] = None
+    genre_family: Optional[str] = None
+    genre_detail: Optional[str] = None
+    genre_source: Optional[str] = None
 
     model_config = {"from_attributes": True}
 
@@ -112,6 +128,39 @@ class CatalogDetailOut(CatalogEntryOut):
     set_appearances: list[SetAppearanceOut] = []
     same_artist_tracks: list[SameArtistTrackOut] = []
     tags: list[str] = []
+    # C16 — ADMIN viewers only (None for everyone else).
+    genre_confidence: Optional[float] = None
+    genre_forced: Optional[bool] = None
+    ai_flagged_at: Optional[datetime] = None
+
+
+class CatalogGenreBlockOut(BaseModel):
+    """Canonical genre block of a track, returned by the admin genre actions."""
+
+    catalog_id: int
+    genre: Optional[GenreTaxonomyRef] = None
+    sub_genre: Optional[GenreTaxonomyRef] = None
+    genre_family: Optional[str] = None
+    genre_detail: Optional[str] = None
+    genre_source: Optional[str] = None
+    genre_confidence: Optional[float] = None
+    genre_forced: bool = False
+    ai_flagged_at: Optional[datetime] = None
+
+
+class CatalogGenreIn(BaseModel):
+    """Admin genre correction. An electronic genre is chosen by ``genre_id`` (the
+    family follows); ``family`` alone is only accepted for ``other``."""
+
+    genre_id: Optional[int] = None
+    sub_genre_id: Optional[int] = None
+    family: Optional[str] = Field(None, max_length=40)
+    detail: Optional[str] = Field(None, max_length=100)
+    force: bool = False
+
+
+class AiFlagIn(BaseModel):
+    flagged: bool
 
 
 class CatalogGenreItem(BaseModel):

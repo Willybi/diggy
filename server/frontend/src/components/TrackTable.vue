@@ -207,7 +207,10 @@
             </span>
           </span>
           <span class="tt-cell col-style">
-            <template v-if="e.genres?.length">
+            <!-- C16 canonical genre first (not a link — no canonical genre page
+                 yet); unclassified → the raw display below, unchanged. -->
+            <GenreTag v-if="hasCanonicalGenre(e)" :track="e" />
+            <template v-else-if="e.genres?.length">
               <RouterLink
                 class="tt-style-link"
                 :to="`/style/${encodeURIComponent(e.genres[0].name)}`"
@@ -270,6 +273,8 @@ import FilterChip from './filters/FilterChip.vue'
 import NavCover from './NavCover.vue'
 import Artwork from './Artwork.vue'
 import StyleTag from './StyleTag.vue'
+import GenreTag from './GenreTag.vue'
+import { canonicalGenre } from '../utils/genreFamilies.js'
 import ArtistLinks from './ArtistLinks.vue'
 import LikeDislike from './LikeDislike.vue'
 import AddToCollectionButton from './AddToCollectionButton.vue'
@@ -317,6 +322,11 @@ const emit = defineEmits(['header-sort', 'play', 'avis', 'retry', 'reset', 'remo
 // A computed on the view side reads it: `computed(() => ttRef.value?.bodyEl)`.
 const bodyEl = ref(null)
 defineExpose({ bodyEl })
+
+// C16: a row carries a canonical genre (genre / sub-genre / family / « Autre »).
+function hasCanonicalGenre(e) {
+  return canonicalGenre(e) != null
+}
 
 function artSrc(e) {
   return e.has_artwork ? `/storage/catalog-artworks/${e.id}.jpg` : undefined

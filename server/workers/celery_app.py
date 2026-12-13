@@ -196,6 +196,29 @@ celery_app.conf.update(
             "task": "workers.tasks.precompute_recommendations",
             "schedule": crontab(hour=5, minute=45),  # tous les jours à 5h45
         },
+        # C16 L7 — classement nocturne des nouveaux titres par le modèle de genre
+        # (fil de l'eau ; le stock passe par l'OPS scripts/classify_genres.py).
+        # Queue "celery" (aucune API externe, pas de task_route). 06h15 : après
+        # precompute_recommendations (05h45, qq min) et la fenêtre d'enrichissement
+        # Deezer/artistes (05h→05h40, qui apporte les signaux albums/artistes des
+        # titres du jour), avant compute_trends (07h) ; hors du :30 de
+        # snapshot_backlogs. Budget ~1000 titres ≈ 10 min (KNN pgvector), lock
+        # single-instance, soft limit 30 min ; modèle absent = no-op.
+        "classify-new-genres-daily": {
+            "task": "workers.tasks.classify_new_genres",
+            "schedule": crontab(hour=6, minute=15),  # tous les jours à 6h15
+        },
+        # C16 L8 — famille dominante des sets et artistes (sets.genre_family /
+        # artists.genre_family) depuis la famille canonique des titres. 06h50 :
+        # APRÈS classify_new_genres (06h15, ~10 min attendues, time_limit 35 min
+        # → au plus tard 06h50) pour compter les classements de la nuit, et AVANT
+        # compute_trends (07h) ; hors du :30 de snapshot_backlogs. Queue "celery"
+        # (aucune API externe). Quelques requêtes groupées + UPDATE des seuls
+        # changements : < 1 min attendue, lock single-instance, soft limit 15 min.
+        "recompute-genre-families-daily": {
+            "task": "workers.tasks.recompute_genre_families",
+            "schedule": crontab(hour=6, minute=50),  # tous les jours à 6h50
+        },
         # Estimation BPM depuis les previews Deezer — drain HORAIRE borné 00h→04h
         # (E2.c). Placé AVANT la fenêtre Deezer (enrich_catalog 05h) et la fenêtre
         # Beatport (06h→23h) pour ne pas se disputer le rate limit Deezer, et hors

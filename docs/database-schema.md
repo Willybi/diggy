@@ -1,7 +1,7 @@
 # Diggy - Database Schema
 
 > **Auto-generated** from `server/api/models/`. Do not edit below the MANUAL block — regenerate via `/schema_doc`.
-> 38 tables across 7 domains.
+> 39 tables across 7 domains.
 
 <!-- MANUAL:BEGIN -->
 ## Conventions & domain rules
@@ -23,6 +23,21 @@ is auto-generated — do not edit it directly.
   via `genre_mappings`.
 - Artist genres are computed dynamically from their catalog tracks
   (`artist_service._artist_genres()`), there is no association table.
+- C16 canonical genre (migration 0067), alongside the raw `catalog.genres` (kept as a
+  signal): `genre_taxonomy` = the Beatport genres + sub-genres, keyed by
+  `(kind, beatport_id)` (genre and sub-genre ids are distinct spaces; sub-genre names
+  are not unique), with `family` (house/techno/trance/bass/hard/mainstage/electronica/
+  dj_tools/other) and `category` (electronic/open_format → family `other`).
+  `catalog.genre_id`/`sub_genre_id` point at `genre_taxonomy.id` (NOT the Beatport id);
+  `genre_family`, `genre_detail` (precise genre of an "other" track from a reliable
+  source), `genre_source` (`beatport` > `admin` > `model`, rule in
+  `workers/genre_authority.py`; `genre_forced` = admin override above Beatport),
+  `genre_confidence` (model only), `genre_set_at`. `genre_model_at` = last model
+  evaluation whatever the outcome (NOT part of the genre block; drives the nightly
+  retry). `ai_flagged_at` = admin "AI music" marker, no masking. A catalog merge keeps
+  the block of the higher-precedence source. `albums.deezer_genres` (NULL = never read,
+  `[]` = Deezer has none) is a classifier signal. `sets.genre_family` /
+  `artists.genre_family` = dominant family, recomputed nightly (NULL = mixed / too few).
 
 ### Provenance columns
 - `catalog.bpm_source` / `catalog.key_source`: track which external source
@@ -82,7 +97,7 @@ is auto-generated — do not edit it directly.
 **Radar:** `watched_entities` · `playlist_candidates` · `user_follows` · `radar_tracks` · `radar_trends` · `editorial_chart_entries` · `user_radar_state`
 **Artists:** `artists` · `artist_aliases` · `artist_flags` · `followed_artists` · `artist_activity` · `artist_cohort`
 **Sets:** `sets` · `set_artists` · `set_tracks` · `set_flags` · `user_set_follows` · `trackid_index` · `channels` · `channel_link_proposals`
-**Genres:** `genre_nodes` · `genre_edges` · `genre_mappings`
+**Genres:** `genre_taxonomy` · `genre_nodes` · `genre_edges` · `genre_mappings`
 **System:** `admin_audit_log` · `crawl_logs` · `metric_snapshots`
 
 ## Catalog hub
@@ -122,6 +137,16 @@ PK: `id`
 | `enrich_priority` | SmallInteger | yes |  |  |  |
 | `hidden_reason` | String(50) | yes |  |  |  |
 | `hidden_at` | DateTime(tz) | yes |  |  |  |
+| `genre_id` | Integer | yes |  | FK → genre_taxonomy.id ON DELETE SET NULL |  |
+| `sub_genre_id` | Integer | yes |  | FK → genre_taxonomy.id ON DELETE SET NULL |  |
+| `genre_family` | String(40) | yes |  |  |  |
+| `genre_detail` | String(100) | yes |  |  |  |
+| `genre_source` | String(20) | yes |  |  |  |
+| `genre_confidence` | Float | yes |  |  |  |
+| `genre_forced` | Boolean | no |  |  | server_default='false', default=False |
+| `genre_set_at` | DateTime(tz) | yes |  |  |  |
+| `genre_model_at` | DateTime(tz) | yes |  |  |  |
+| `ai_flagged_at` | DateTime(tz) | yes |  |  |  |
 
 **Indexes:**
 - `ix_catalog_beatport_id`: `beatport_id`
@@ -133,6 +158,9 @@ PK: `id`
 - `ix_catalog_deezer_searched_at`: `deezer_searched_at`
 - `ix_catalog_duration_ms`: `duration_ms`
 - `ix_catalog_enrich_priority`: `enrich_priority`
+- `ix_catalog_genre_family`: `genre_family`
+- `ix_catalog_genre_id`: `genre_id`
+- `ix_catalog_genre_model_queue`: `genre_model_at`
 - `ix_catalog_genres`: `genres`
 - `ix_catalog_key`: `key`
 - `ix_catalog_owner`: `owner_id`
@@ -169,6 +197,7 @@ PK: `id`
 | `artist_id` | Integer | yes |  | FK → artists.id ON DELETE SET NULL |  |
 | `has_artwork` | Boolean | yes |  |  | default=False |
 | `created_at` | DateTime(tz) | yes |  |  |  |
+| `deezer_genres` | NullableStringArray | yes |  |  |  |
 
 **Indexes:**
 - `ix_albums_artist_id`: `artist_id`
@@ -481,9 +510,11 @@ PK: `id`
 | `created_at` | DateTime(tz) | yes |  |  |  |
 | `hidden_reason` | String(50) | yes |  |  |  |
 | `hidden_at` | DateTime(tz) | yes |  |  |  |
+| `genre_family` | String(40) | yes |  |  |  |
 
 **Indexes:**
 - `ix_artists_deezer_searched_at`: `deezer_searched_at`
+- `ix_artists_genre_family`: `genre_family`
 - `uq_artists_deezer_id`: `deezer_id` (unique)
 
 ### `artist_aliases`
@@ -619,9 +650,11 @@ PK: `id`
 | `tracklist_source` | String(20) | yes |  |  |  |
 | `tracklist_checked_at` | DateTime(tz) | yes |  |  |  |
 | `channel_external_id` | String(64) | yes |  |  |  |
+| `genre_family` | String(40) | yes |  |  |  |
 
 **Indexes:**
 - `ix_sets_channel_external_id`: `channel_external_id`
+- `ix_sets_genre_family`: `genre_family`
 - `ix_sets_parent_set_id`: `parent_set_id`
 
 **Unique constraints:**
@@ -807,6 +840,26 @@ PK: `id`
 - `subject_key`, `proposed_external_id` (`uq_channel_link_proposal`)
 
 ## Genres
+
+### `genre_taxonomy`
+
+PK: `id`
+
+| Column | Type | Nullable | Unique | FK | Default |
+|--------|------|----------|--------|----|---------|
+| `id` **PK** | Integer | no |  |  |  |
+| `beatport_id` | Integer | no |  |  |  |
+| `kind` | String(10) | no |  |  |  |
+| `name` | String(150) | no |  |  |  |
+| `parent_id` | Integer | yes |  | FK → genre_taxonomy.id ON DELETE SET NULL |  |
+| `category` | String(20) | yes |  |  |  |
+| `family` | String(40) | yes |  |  |  |
+| `description` | Text | yes |  |  |  |
+| `created_at` | DateTime(tz) | yes |  |  |  |
+| `updated_at` | DateTime(tz) | yes |  |  |  |
+
+**Unique constraints:**
+- `kind`, `beatport_id` (`uq_genre_taxonomy_kind_beatport`)
 
 ### `genre_nodes`
 

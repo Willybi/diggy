@@ -190,3 +190,35 @@ describe('ArtistCard body', () => {
     expect(wrapper.findAll('.ac-genre-link')).toHaveLength(0)
   })
 })
+
+describe('ArtistCard C16 family badge (opt-in)', () => {
+  it('shows the dominant family before the style tags when show-family is set', () => {
+    const wrapper = mount(ArtistCard, {
+      props: { artist: makeArtist({ genre_family: 'techno' }), showFamily: true },
+    })
+    const tag = wrapper.find('.ac-genres .genre-tag')
+    expect(tag.exists()).toBe(true)
+    expect(tag.attributes('data-gfam')).toBe('techno')
+    expect(tag.text()).toBe('Techno')
+    // The raw style tags stay.
+    expect(wrapper.findAll('.ac-genre-link')).toHaveLength(1)
+  })
+
+  it('renders « Autre » grey and nothing for a mixed / unknown artist', () => {
+    const other = mount(ArtistCard, {
+      props: { artist: makeArtist({ genre_family: 'other' }), showFamily: true },
+    })
+    expect(other.find('.genre-tag').classes()).toContain('genre-tag--other')
+    expect(other.find('.genre-tag').text()).toBe('Autre')
+
+    const none = mount(ArtistCard, {
+      props: { artist: makeArtist({ genre_family: null }), showFamily: true },
+    })
+    expect(none.find('.genre-tag').exists()).toBe(false)
+  })
+
+  it('keeps the card unchanged for the other hosts (badge off by default)', () => {
+    const wrapper = mount(ArtistCard, { props: { artist: makeArtist({ genre_family: 'techno' }) } })
+    expect(wrapper.find('.genre-tag').exists()).toBe(false)
+  })
+})

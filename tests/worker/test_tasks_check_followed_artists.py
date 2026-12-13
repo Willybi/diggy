@@ -145,6 +145,9 @@ class FakePool:
         self.albums = {}
         self.album_tracks = {}
         self.tracks = {}
+        # C16 L4: album id -> genre names served under ``genres.data`` (absent
+        # key = payload without ``genres``, like the legacy fake).
+        self.album_genres = {}
         self.errors = set()
         self.album_errors = set()
         self.track_errors = set()
@@ -170,10 +173,15 @@ class FakePool:
             album_id = parts[1]
             if album_id in self.album_errors:
                 raise DeezerHTTPError(500, path)
-            return {
+            payload = {
                 "id": int(album_id),
                 "tracks": {"data": self.album_tracks.get(album_id, [])},
             }
+            if album_id in self.album_genres:
+                payload["genres"] = {
+                    "data": [{"name": n} for n in self.album_genres[album_id]]
+                }
+            return payload
         if parts[0] == "track":
             track_id = parts[1]
             if track_id in self.track_errors:
@@ -454,6 +462,59 @@ class TestReleasesVolet:
         assert second["catalog_created"] == 0  # catalog entry reused, not duplicated
         assert len(_activities(task_engine, activity_type="release")) == 1
         assert len(_catalog_entries(task_engine)) == 1
+
+    def test_album_genres_captured_without_extra_call(
+        self, tasks_env, task_engine, fake_pool, fake_redis, fake_self
+    ):
+        """C16 L4: the genres of the already-read /album/{id} payload land on the
+        Album row created by the crawl — and no extra Deezer call is made."""
+        from models import Album
+
+        with Session(task_engine) as s:
+            a = _make_artist(s, "Genre Guy", deezer_id="20")
+            _cohort(s, a.id)
+            s.commit()
+        fake_pool.albums["20"] = [_album(880, days_ago=4)]
+        fake_pool.album_tracks["880"] = [_track_summary(8801, "Cut")]
+        fake_pool.album_genres["880"] = ["Dance", "Electro", "Dance"]
+        hit = _track_hit(8801, "Cut", "Genre Guy", "20")
+        hit["album"] = {"id": 880, "title": "New EP"}  # no cover → no upload
+        fake_pool.tracks["8801"] = hit
+
+        result = tasks_env.artists.check_followed_artists(fake_self)
+
+        assert result["album_genres_set"] == 1
+        assert fake_pool.calls == ["/artist/20/albums", "/album/880", "/track/8801"]
+        with Session(task_engine) as s:
+            album = s.execute(
+                select(Album).where(Album.deezer_album_id == "880")
+            ).scalar_one()
+            assert album.deezer_genres == ["Dance", "Electro"]
+
+    def test_album_without_genres_key_left_untouched(
+        self, tasks_env, task_engine, fake_pool, fake_redis, fake_self
+    ):
+        """A payload without ``genres`` never writes (NULL = never read stays)."""
+        from models import Album
+
+        with Session(task_engine) as s:
+            a = _make_artist(s, "No Genre", deezer_id="21")
+            _cohort(s, a.id)
+            s.commit()
+        fake_pool.albums["21"] = [_album(881, days_ago=4)]
+        fake_pool.album_tracks["881"] = [_track_summary(8811, "Cut")]
+        hit = _track_hit(8811, "Cut", "No Genre", "21")
+        hit["album"] = {"id": 881, "title": "New EP"}
+        fake_pool.tracks["8811"] = hit
+
+        result = tasks_env.artists.check_followed_artists(fake_self)
+
+        assert result["album_genres_set"] == 0
+        with Session(task_engine) as s:
+            album = s.execute(
+                select(Album).where(Album.deezer_album_id == "881")
+            ).scalar_one()
+            assert album.deezer_genres is None
 
     def test_null_and_not_found_deezer_id_skipped_without_call(
         self, tasks_env, task_engine, fake_pool, fake_redis, fake_self
@@ -1238,6 +1299,7 @@ class TestEmptyRun:
             "isrc_blocked": 0,
             "sets_found": 0,
             "errors": 0,
+            "album_genres_set": 0,
             "cohort_checked": 0,
             "deadline_hit": False,
             "budget": tasks_env.artists.COHORT_WATCH_NIGHTLY_BUDGET,

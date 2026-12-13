@@ -736,6 +736,39 @@ class TestMergeMetadata:
         assert canon.bpm_analysis_attempts == 3  # max
         assert canon.bpm_analyzed_at == datetime(2023, 1, 1)  # canonical latest
 
+    def test_genre_model_marker_keeps_latest(self, sync_session):
+        # C16 L7: genre_model_at is not part of the genre block — the merge keeps
+        # the latest evaluation whichever row carries it (both directions).
+        canon = _cat(sync_session, genre_model_at=None)
+        loser = _cat(sync_session, genre_model_at=datetime(2026, 12, 1))
+        merge_catalog_entries(sync_session, canon.id, loser.id)
+        sync_session.commit()
+        assert canon.genre_model_at == datetime(2026, 12, 1)
+
+        canon2 = _cat(sync_session, genre_model_at=datetime(2026, 12, 10))
+        loser2 = _cat(sync_session, genre_model_at=datetime(2026, 11, 1))
+        merge_catalog_entries(sync_session, canon2.id, loser2.id)
+        sync_session.commit()
+        assert canon2.genre_model_at == datetime(2026, 12, 10)
+
+    def test_genre_model_marker_independent_of_genre_block(self, sync_session):
+        # The block comes from the more authoritative loser (beatport), the
+        # marker still follows "latest" (here the canonical's).
+        canon = _cat(
+            sync_session,
+            genre_source="model",
+            genre_family="house",
+            genre_model_at=datetime(2026, 12, 10),
+        )
+        loser = _cat(
+            sync_session, genre_source="beatport", genre_family="techno"
+        )
+        merge_catalog_entries(sync_session, canon.id, loser.id)
+        sync_session.commit()
+        assert canon.genre_source == "beatport"
+        assert canon.genre_family == "techno"
+        assert canon.genre_model_at == datetime(2026, 12, 10)
+
     def test_shared_scope_wins_over_private(self, sync_session):
         canon = _cat(sync_session, scope="private", owner_id=42)
         loser = _cat(sync_session, scope="shared", owner_id=None)
@@ -834,3 +867,118 @@ class TestMergeHiddenReason:
         row = sync_session.get(CatalogEntry, canonical.id)
         assert row.hidden_reason == "farm_fort"  # keeps its own reason
         assert row.hidden_at is not None
+
+
+# ── C16 canonical genre: taken in block on the most authoritative row ─────
+
+_GSET = datetime(2026, 12, 1)
+
+
+def _genre(source, *, genre_id, forced=False, confidence=None, family="House"):
+    return dict(
+        genre_id=None,  # FK to genre_taxonomy — ids not seeded, compare via family
+        genre_family=family,
+        genre_detail=f"detail-{genre_id}",
+        genre_source=source,
+        genre_confidence=confidence,
+        genre_forced=forced,
+        genre_set_at=_GSET,
+    )
+
+
+class TestMergeCanonicalGenre:
+    def _merge(self, session, canonical, loser):
+        merge_catalog_entries(session, canonical.id, loser.id)
+        session.commit()
+        return session.get(CatalogEntry, canonical.id)
+
+    def test_loser_more_authoritative_wins_in_block(self, sync_session):
+        canonical = _cat(
+            sync_session, **_genre("model", genre_id=1, confidence=0.6, family="Techno")
+        )
+        loser = _cat(sync_session, **_genre("beatport", genre_id=2, family="House"))
+        row = self._merge(sync_session, canonical, loser)
+        assert row.genre_source == "beatport"
+        assert row.genre_family == "House"
+        assert row.genre_detail == "detail-2"
+        # in block: the model's confidence does not survive next to beatport
+        assert row.genre_confidence is None
+
+    def test_canonical_more_authoritative_kept(self, sync_session):
+        canonical = _cat(sync_session, **_genre("beatport", genre_id=1, family="Techno"))
+        loser = _cat(
+            sync_session, **_genre("model", genre_id=2, confidence=0.9, family="House")
+        )
+        row = self._merge(sync_session, canonical, loser)
+        assert row.genre_source == "beatport"
+        assert row.genre_family == "Techno"
+        assert row.genre_detail == "detail-1"
+        assert row.genre_confidence is None
+
+    def test_forced_admin_beats_beatport(self, sync_session):
+        canonical = _cat(sync_session, **_genre("beatport", genre_id=1, family="Techno"))
+        loser = _cat(
+            sync_session, **_genre("admin", genre_id=2, forced=True, family="Autre")
+        )
+        row = self._merge(sync_session, canonical, loser)
+        assert row.genre_source == "admin"
+        assert row.genre_forced is True
+        assert row.genre_family == "Autre"
+
+    def test_tie_keeps_canonical(self, sync_session):
+        canonical = _cat(
+            sync_session, **_genre("model", genre_id=1, confidence=0.5, family="Techno")
+        )
+        loser = _cat(
+            sync_session, **_genre("model", genre_id=2, confidence=0.9, family="House")
+        )
+        row = self._merge(sync_session, canonical, loser)
+        assert row.genre_family == "Techno"
+        assert row.genre_confidence == 0.5
+
+    def test_loser_genre_fills_canonical_without_genre(self, sync_session):
+        canonical = _cat(sync_session)
+        loser = _cat(
+            sync_session, **_genre("model", genre_id=2, confidence=0.8, family="House")
+        )
+        row = self._merge(sync_session, canonical, loser)
+        assert row.genre_source == "model"
+        assert row.genre_family == "House"
+        assert row.genre_confidence == 0.8
+        assert row.genre_set_at is not None
+
+    def test_loser_without_genre_keeps_canonical(self, sync_session):
+        canonical = _cat(sync_session, **_genre("model", genre_id=1, confidence=0.4))
+        loser = _cat(sync_session)
+        row = self._merge(sync_session, canonical, loser)
+        assert row.genre_source == "model"
+        assert row.genre_confidence == 0.4
+
+    def test_ai_flagged_at_keeps_oldest(self, sync_session):
+        old, new = datetime(2026, 1, 1), datetime(2026, 6, 1)
+        canonical = _cat(sync_session, ai_flagged_at=new)
+        loser = _cat(sync_session, ai_flagged_at=old)
+        assert self._merge(sync_session, canonical, loser).ai_flagged_at == old
+
+        canonical = _cat(sync_session, ai_flagged_at=old)
+        loser = _cat(sync_session, ai_flagged_at=new)
+        assert self._merge(sync_session, canonical, loser).ai_flagged_at == old
+
+    def test_ai_flagged_at_filled_from_loser(self, sync_session):
+        flagged = datetime(2026, 3, 1)
+        canonical = _cat(sync_session)
+        loser = _cat(sync_session, ai_flagged_at=flagged)
+        assert self._merge(sync_session, canonical, loser).ai_flagged_at == flagged
+
+    def test_raw_genres_union_unchanged(self, sync_session):
+        canonical = _cat(
+            sync_session, genres=["Techno"], **_genre("model", genre_id=1)
+        )
+        loser = _cat(
+            sync_session,
+            genres=["Techno", "House"],
+            **_genre("beatport", genre_id=2),
+        )
+        row = self._merge(sync_session, canonical, loser)
+        assert row.genres == ["Techno", "House"]
+        assert row.genre_source == "beatport"

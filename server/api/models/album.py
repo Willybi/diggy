@@ -17,6 +17,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import relationship
 
+from .base import NullableStringArray
+
 
 class AlbumType(str, enum.Enum):
     album = "album"
@@ -44,6 +46,10 @@ class Album(Base):
     )
     has_artwork = Column(Boolean, default=False)
     created_at = Column(DateTime(timezone=True))
+    # C16 — album genres as read from Deezer. NULL = never read; [] = Deezer has
+    # no genre for this album (the distinction matters, hence no default and a
+    # NULL-preserving array type).
+    deezer_genres = Column(NullableStringArray, nullable=True)
 
     # Partial unique index: one row per real Deezer album, but a NULL
     # deezer_album_id may repeat freely (albums not yet linked to Deezer).

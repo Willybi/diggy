@@ -242,4 +242,39 @@ describe('serializeValue / deserializeValue', () => {
     expect(serializeValue(txt, '  drum  ')).toBe('drum')
     expect(serializeValue(txt, '   ')).toBeUndefined()
   })
+  // ── Multi-param criteria (C16 genre filter: fam / g / other) ──────────────
+
+  it('reads and writes a multi-param criterion, default absent from the URL', async () => {
+    const multi = [
+      {
+        key: 'genres',
+        type: 'custom',
+        label: 'Genre',
+        params: ['fam', 'g', 'other'],
+        default: () => ({ families: [], genreIds: [], includeOther: false }),
+        isActive: () => true,
+        chipValue: () => '',
+        serialize: (v) => ({
+          fam: v.families.length ? v.families.join(',') : undefined,
+          g: v.genreIds.length ? v.genreIds.join(',') : undefined,
+          other: v.includeOther ? '1' : undefined,
+        }),
+        deserialize: (q) => ({
+          families: q.fam ? String(q.fam).split(',') : [],
+          genreIds: q.g ? String(q.g).split(',').map(Number) : [],
+          includeOther: q.other === '1',
+        }),
+      },
+    ]
+    const { state, router, route } = setup({ fam: 'house', keep: 'x' }, multi)
+    expect(state.genres).toEqual({ families: ['house'], genreIds: [], includeOther: false })
+
+    state.genres = { families: [], genreIds: [12], includeOther: true }
+    await nextTick()
+    expect(router.replace).toHaveBeenLastCalledWith({ query: { keep: 'x', g: '12', other: '1' } })
+
+    route.query = { g: '20' }
+    await nextTick()
+    expect(state.genres).toEqual({ families: [], genreIds: [20], includeOther: false })
+  })
 })

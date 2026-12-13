@@ -44,6 +44,8 @@ class Artist(Base):
     # stays reachable by id. Never inferred onto its tracks (masked per track).
     hidden_reason = Column(String(50), nullable=True)
     hidden_at = Column(DateTime(timezone=True), nullable=True)
+    # C16: dominant canonical genre family of the artist's tracks (computed later).
+    genre_family = Column(String(40), nullable=True)
 
     # Partial unique index: one row per real Deezer artist, but the NOT_FOUND
     # sentinel may repeat freely (many artists confirmed absent from Deezer).
@@ -66,6 +68,7 @@ class Artist(Base):
             "deezer_searched_at",
             postgresql_where=text("deezer_id IS NULL"),
         ),
+        Index("ix_artists_genre_family", "genre_family"),
     )
 
     aliases = relationship(

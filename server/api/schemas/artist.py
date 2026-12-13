@@ -39,6 +39,8 @@ class ArtistListOut(BaseModel):
     nb_liked: int = 0
     following: bool = False
     genres: list[GenreRef] = []
+    # C16 dominant canonical family (None = mixed / unclassified).
+    genre_family: Optional[str] = None
 
     model_config = {"from_attributes": True}
 
@@ -104,3 +106,5 @@ class ArtistDetailOut(ArtistOut):
     sets: list[ArtistSetOut] = []
     stats: dict = {}
     following: bool = False
+    # C16 dominant canonical family (None = mixed / unclassified).
+    genre_family: Optional[str] = None

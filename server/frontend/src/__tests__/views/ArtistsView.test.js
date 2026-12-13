@@ -24,7 +24,10 @@ vi.mock('vue-router', () => ({
 // The child ArtistCard pulls in vue-router + stores; the view itself does not.
 // Stub it so this suite only exercises the view's head, filters and empty states.
 const STUBS = {
-  ArtistCard: { props: ['artist'], template: '<div class="ac-stub">{{ artist.name }}</div>' },
+  ArtistCard: {
+    props: { artist: Object, showFamily: Boolean },
+    template: '<div class="ac-stub" :data-show-family="showFamily">{{ artist.name }}</div>',
+  },
 }
 
 let opinionsResponse
@@ -38,9 +41,12 @@ function installApiMock() {
   })
 }
 
-// Only the list endpoint, in call order — opinions hits a different URL.
+// Only the list endpoint, in call order — opinions hits a different URL. The head
+// base-count call (C16, limit 1, only when landing filtered) is filtered out.
 function artistsCalls() {
-  return apiMock.get.mock.calls.filter(([url]) => url === '/api/artists/')
+  return apiMock.get.mock.calls.filter(
+    ([url, cfg]) => url === '/api/artists/' && cfg?.params?.limit !== 1,
+  )
 }
 function lastArtistsParams() {
   const calls = artistsCalls()
@@ -52,7 +58,8 @@ function clickSeg(wrapper, label) {
   return btn.trigger('click')
 }
 
-async function mountView() {
+async function mountView(query = {}) {
+  routeState.route.query = query
   const { default: ArtistsView } = await import('../../views/ArtistsView.vue')
   const wrapper = mount(ArtistsView, {
     global: {
@@ -168,17 +175,124 @@ describe('ArtistsView', () => {
     expect(p.sort).toBe('catalog')
   })
 
-  it('hides the « Sans Deezer » toggle for a non-admin viewer but keeps the family chips', async () => {
+  it('hides the « Sans Deezer » toggle for a non-admin viewer but keeps the family filter', async () => {
     authStore.user = null
     const wrapper = await mountView()
     expect(wrapper.find('.no-dz').exists()).toBe(false)
-    // FamilyChips stay visible for everyone — only the toggle is admin-gated.
-    expect(wrapper.find('.fam-chips').exists()).toBe(true)
+    // C16: the family filter (ex-FamilyChips) stays visible for everyone — only
+    // the toggle is admin-gated.
+    expect(wrapper.find('.gff').exists()).toBe(true)
   })
 
   it('shows the « Sans Deezer » toggle for an admin viewer', async () => {
     authStore.user = { is_admin: true }
     const wrapper = await mountView()
     expect(wrapper.find('.no-dz').exists()).toBe(true)
+  })
+
+  describe('C16 family filter (replaces the pillar chips)', () => {
+    function familyInput(wrapper, key) {
+      return wrapper.find(`.tools-row input[data-family="${key}"]`)
+    }
+
+    it('renders the families-only filter instead of FamilyChips', async () => {
+      const wrapper = await mountView()
+      expect(wrapper.find('.fam-chips').exists()).toBe(false)
+      expect(wrapper.find('.tools-row .gff--families').exists()).toBe(true)
+      expect(familyInput(wrapper, 'other').element.checked).toBe(false)
+    })
+
+    it('sends no genre_family / include_other / legacy family by default', async () => {
+      await mountView()
+      const p = lastArtistsParams()
+      expect(p.genre_family).toBeUndefined()
+      expect(p.include_other).toBeUndefined()
+      expect(p.family).toBeUndefined()
+    })
+
+    it('sends genre_family (never the pillar `family`) and writes fam to the URL', async () => {
+      const wrapper = await mountView()
+      await familyInput(wrapper, 'techno').setValue(true)
+      await flushPromises()
+      const p = lastArtistsParams()
+      expect(p.genre_family).toBe('techno')
+      expect(p.family).toBeUndefined()
+      expect(p.include_other).toBeUndefined()
+      expect(routerReplace).toHaveBeenLastCalledWith({ query: { fam: 'techno' } })
+    })
+
+    it('« Autre » checked → include_other=true + other=1 in the URL', async () => {
+      const wrapper = await mountView()
+      await familyInput(wrapper, 'other').setValue(true)
+      await flushPromises()
+      expect(lastArtistsParams().include_other).toBe(true)
+      expect(lastArtistsParams().genre_family).toBeUndefined()
+      expect(routerReplace).toHaveBeenLastCalledWith({ query: { other: '1' } })
+    })
+
+    it('hydrates from the URL (stale pillar keys dropped) and resets on uncheck', async () => {
+      const wrapper = await mountView({ fam: 'house,autres', other: '1' })
+      expect(lastArtistsParams()).toMatchObject({
+        genre_family: 'house,other',
+        include_other: true,
+      })
+      expect(familyInput(wrapper, 'house').element.checked).toBe(true)
+      await familyInput(wrapper, 'house').setValue(false)
+      await familyInput(wrapper, 'other').setValue(false)
+      await flushPromises()
+      const p = lastArtistsParams()
+      expect(p.genre_family).toBeUndefined()
+      expect(p.include_other).toBeUndefined()
+      expect(routerReplace).toHaveBeenLastCalledWith({ query: {} })
+    })
+
+    it('carries the family filter into the liked one-shot', async () => {
+      opinionsResponse = { artist: { 1: 'liked' } }
+      const wrapper = await mountView({ fam: 'trance' })
+      await clickSeg(wrapper, 'Liked')
+      await flushPromises()
+      const p = lastArtistsParams()
+      expect(p.ids).toBe('1')
+      expect(p.genre_family).toBe('trance')
+    })
+
+    it('fetches the base count once, « Autre » included (filtered or not)', async () => {
+      for (const query of [{}, { fam: 'house' }]) {
+        apiMock.get.mockClear()
+        await mountView(query)
+        const base = apiMock.get.mock.calls.filter(
+          ([url, cfg]) => url === '/api/artists/' && cfg?.params?.limit === 1,
+        )
+        expect(base).toHaveLength(1)
+        expect(base[0][1].params).toEqual({ limit: 1, include_other: true })
+      }
+    })
+
+    it('« N / base »: the base counts « Autre », so it never drops under the list total', async () => {
+      // Server truth: 32 artists without « Autre », 33 with it.
+      const impl = apiMock.get.getMockImplementation()
+      apiMock.get.mockImplementation((url, cfg) => {
+        if (url === '/api/artists/' && cfg?.params?.limit === 1)
+          return Promise.resolve({ data: { total: cfg.params.include_other ? 33 : 32, items: [] } })
+        return impl(url, cfg)
+      })
+      listResponse = { ...listResponse, total: 33 }
+      const wrapper = await mountView({ other: '1' })
+      expect(wrapper.find('.sub').text()).toBe('33 / 33 artistes')
+    })
+
+    it('shows « N / base » once a family narrows the list', async () => {
+      const wrapper = await mountView()
+      expect(wrapper.find('.sub').text()).toBe('3 artistes')
+      listResponse = { ...listResponse, total: 1 }
+      await familyInput(wrapper, 'techno').setValue(true)
+      await flushPromises()
+      expect(wrapper.find('.sub').text()).toBe('1 / 3 artistes')
+    })
+
+    it('asks the cards for the dominant-family badge', async () => {
+      const wrapper = await mountView()
+      expect(wrapper.find('.ac-stub').attributes('data-show-family')).toBe('true')
+    })
   })
 })

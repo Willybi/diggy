@@ -297,6 +297,25 @@ class TestCoversTopup:
         assert meta_up is False and cover_up is False
         assert sync_session.query(Album).count() == 1
 
+    def test_topup_captures_album_genres(self, sync_session, monkeypatch):
+        # C16 L4: the same /album/{id} payload carries the genres — captured.
+        monkeypatch.setattr(
+            _bfa.ImageService, "upload_from_url", lambda *a, **k: False
+        )
+        album = _make_album(sync_session, has_artwork=False, record_type=None)
+        data = _album_payload(album_id=int(album.deezer_album_id))
+        data["genres"] = {"data": [{"id": 106, "name": "Electro"}]}
+
+        topup_album_from_data(sync_session, album, data)
+        sync_session.commit()
+        assert album.deezer_genres == ["Electro"]
+
+        # Payload without a genres key → the stored value is kept.
+        data.pop("genres")
+        topup_album_from_data(sync_session, album, data)
+        sync_session.commit()
+        assert album.deezer_genres == ["Electro"]
+
     def test_topup_no_cover_when_upload_fails(self, sync_session, monkeypatch):
         # A failed upload leaves has_artwork False → the album stays eligible.
         monkeypatch.setattr(

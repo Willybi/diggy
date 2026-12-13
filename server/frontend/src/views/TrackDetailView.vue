@@ -37,6 +37,22 @@
             </RouterLink>
           </div>
 
+          <!-- C16 canonical genre (Beatport reference): « genre › sous-genre » in
+               full, family alone, grey « Autre · détail », or a discreet
+               « Non classé ». The raw genre tags below stay as a signal. -->
+          <div class="hero-genre" data-test="canonical-genre">
+            <template v-if="hasCanonicalGenre">
+              <GenreTag :track="track" full />
+              <sup
+                v-if="track.genre_source === 'model'"
+                class="stat-est"
+                title="Genre estimé (modèle de classement)"
+                >estimé</sup
+              >
+            </template>
+            <span v-else class="genre-none">Non classé</span>
+          </div>
+
           <!-- Genres + Rekordbox tags -->
           <div v-if="track.genres?.length || track.style || track.tags?.length" class="hero-tags">
             <template v-if="track.genres?.length">
@@ -326,6 +342,8 @@
             </button>
           </template>
         </div>
+
+        <TrackGenreAdmin :track="track" @updated="onGenreUpdated" />
       </AdminCard>
     </template>
   </div>
@@ -346,9 +364,12 @@ import BeatportPlayButton from '../components/BeatportPlayButton.vue'
 import AdminCard from '../components/AdminCard.vue'
 import LikeDislike from '../components/LikeDislike.vue'
 import AddToCollectionButton from '../components/AddToCollectionButton.vue'
+import GenreTag from '../components/GenreTag.vue'
+import TrackGenreAdmin from '../components/TrackGenreAdmin.vue'
 import { useAuthStore } from '../stores/auth.js'
 import { useAudioPlayer } from '../stores/audioPlayer'
 import { fmtMs, fmtBpm, fmtDate, fmtCue, pl } from '../utils/format'
+import { canonicalGenre } from '../utils/genreFamilies.js'
 
 const SAME_ARTIST_LIMIT = 6
 const REL_LIMIT = 5
@@ -400,6 +421,8 @@ const coverSrc = computed(() => {
   return undefined
 })
 
+const hasCanonicalGenre = computed(() => canonicalGenre(track.value) !== null)
+
 const releaseYear = computed(() =>
   track.value?.release_date ? new Date(track.value.release_date).getFullYear() : '—',
 )
@@ -444,6 +467,14 @@ watch(opinion, async (val) => {
     // silent
   }
 })
+
+// C16 — an admin genre action returns the track's fresh genre block.
+function onGenreUpdated(block) {
+  if (!track.value || !block) return
+  const fields = { ...block }
+  delete fields.catalog_id
+  Object.assign(track.value, fields)
+}
 
 async function enrichBeatport(forceGenre = false) {
   enriching.value = true
@@ -710,6 +741,19 @@ onMounted(() => loadTrack(route.params.id))
   color: var(--ink-3);
   vertical-align: super;
   cursor: help;
+}
+
+/* C16 canonical genre row (above the raw tags). */
+.hero-genre {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.genre-none {
+  font: 400 var(--fs-sm)/1 var(--font-ui);
+  color: var(--ink-3);
 }
 
 /* Actions */

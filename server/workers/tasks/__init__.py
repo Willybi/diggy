@@ -17,10 +17,12 @@ from workers.tasks.channels import autolink_official_channels
 from workers.tasks.charts import ingest_beatport_charts
 from workers.tasks.cohort import recompute_artist_cohort
 from workers.tasks.genres import (
+    classify_new_genres,
     finalize_reclassify,
     reclassify_all_genres,
     reclassify_genres_chunk,
     reclassify_genres_error,
+    recompute_genre_families,
 )
 from workers.tasks.import_rb import import_rekordbox_xml
 from workers.tasks.monitoring import snapshot_backlogs
@@ -58,7 +60,9 @@ __all__ = [
     "reclassify_genres_chunk",
     "reclassify_all_genres",
     "finalize_reclassify",
+    "classify_new_genres",
     "reclassify_genres_error",
+    "recompute_genre_families",
     "compute_trends",
     "import_rekordbox_xml",
     "backfill_multi_artists",

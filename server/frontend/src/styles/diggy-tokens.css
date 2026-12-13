@@ -141,6 +141,15 @@
   --hue-hardcore: 28; /* dur · gabber · distorsion            */
   --hue-harddance: 338; /* hardstyle · jumpstyle · rave         */
   /* Autres = chroma 0 (gris) — appliqué via [data-fam="autres"] */
+  /* C16 familles canoniques (référentiel Beatport) — house/techno/trance
+     réutilisent leur pilier, bass → --hue-dnb, hard → --hue-hardcore ;
+     3 hues propres ci-dessous. Hue partagé light/dark (seuls --tag-*-l/c
+     varient par thème). « Autre » = chroma 0 ; Outils DJ = chroma atténué.
+     Logique : assets/genre-family.css */
+  --hue-mainstage: 205; /* festival · big room · dance            */
+  --hue-electronica: 128; /* downtempo · ambient · organique        */
+  --hue-djtools: 262; /* utilitaire · loops · tools (chroma ×0.45) */
+  --chroma-djtools: 0.45;
 
   /* ---- shape ---- */
   --r-xs: 6px;

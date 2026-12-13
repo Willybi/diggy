@@ -230,4 +230,36 @@ describe('TrackTable', () => {
     await w.find('.tt-empty .btn').trigger('click')
     expect(w.emitted('reset')).toHaveLength(1)
   })
+  // ── C16 canonical genre in the Style column ────────────────────────────────
+
+  it('shows the canonical genre tag (not a link) instead of the raw style when classified', () => {
+    const row = makeRow({
+      genre_family: 'house',
+      genre: { id: 12, name: 'Tech House' },
+      sub_genre: { id: 13, name: 'Minimal Tech' },
+    })
+    const w = mountTable({ windowItems: [row], items: [row] })
+    const cell = w.find('.tt-row:not(.tt-row--skel) .col-style')
+    expect(cell.find('.genre-tag .lbl').text()).toBe('Minimal Tech')
+    expect(cell.find('.tt-style-link').exists()).toBe(false)
+    expect(cell.find('.tt-more').exists()).toBe(false)
+  })
+
+  it('shows the family alone and the « Autre · detail » badge', () => {
+    const fam = makeRow({ id: 2, genre_family: 'techno' })
+    const other = makeRow({ id: 3, genre_family: 'other', genre_detail: 'Jazz' })
+    const w = mountTable({ windowItems: [fam, other], items: [fam, other] })
+    const cells = w.findAll('.tt-row:not(.tt-row--skel) .col-style')
+    expect(cells[0].find('.genre-tag .lbl').text()).toBe('Techno')
+    expect(cells[1].find('.genre-tag .lbl').text()).toBe('Autre · Jazz')
+    expect(cells[1].find('.genre-tag--other').exists()).toBe(true)
+  })
+
+  it('keeps the raw fallback (style link + « +N ») for an unclassified row', () => {
+    const w = mountTable()
+    const cell = w.find('.tt-row:not(.tt-row--skel) .col-style')
+    expect(cell.find('.genre-tag').exists()).toBe(false)
+    expect(cell.find('.tt-style-link').exists()).toBe(true)
+    expect(cell.find('.tt-more').text()).toBe('+1')
+  })
 })

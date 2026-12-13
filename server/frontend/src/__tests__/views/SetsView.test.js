@@ -391,4 +391,119 @@ describe('SetsView', () => {
     expect(wrapper.find('.st-row--skel').exists()).toBe(false)
     expect(wrapper.findAll('.st-row:not(.st-row--skel)')).toHaveLength(2)
   })
+
+  describe('C16 family filter (families only)', () => {
+    function familyInput(wrapper, key) {
+      return fieldByLabel(wrapper, 'Genre').find(`input[data-family="${key}"]`)
+    }
+
+    it('replaces the raw « Styles » picker by the family filter (no genre list fetch)', async () => {
+      const wrapper = await mountView()
+      await openPanel(wrapper)
+      expect(fieldByLabel(wrapper, 'Styles')).toBeUndefined()
+      const field = fieldByLabel(wrapper, 'Genre')
+      expect(field.find('.gff--families').exists()).toBe(true)
+      expect(field.find('.gff-expand').exists()).toBe(false)
+      expect(apiMock.get.mock.calls.some(([url]) => url === '/api/catalog/genres')).toBe(false)
+    })
+
+    it('sends no family / include_other by default (« Autre » hidden)', async () => {
+      await mountView()
+      const p = lastListParams()
+      expect(p.family).toBeUndefined()
+      expect(p.include_other).toBeUndefined()
+    })
+
+    it('sends family=<keys> and writes fam to the URL when a family is checked', async () => {
+      const wrapper = await mountView()
+      await openPanel(wrapper)
+      await familyInput(wrapper, 'techno').setValue(true)
+      await flushPromises()
+      expect(routeState.route.query.fam).toBe('techno')
+      expect(lastListParams().family).toBe('techno')
+      expect(lastListParams().include_other).toBeUndefined()
+    })
+
+    it('« Autre » checked → include_other=true + other=1 in the URL (joins a family)', async () => {
+      const wrapper = await mountView({ fam: 'house' })
+      expect(lastListParams().family).toBe('house')
+      await openPanel(wrapper)
+      await familyInput(wrapper, 'other').setValue(true)
+      await flushPromises()
+      expect(routeState.route.query.other).toBe('1')
+      const p = lastListParams()
+      expect(p.include_other).toBe(true)
+      expect(p.family).toBe('house,other')
+    })
+
+    it('hydrates from the URL and resets back to the default', async () => {
+      const wrapper = await mountView({ fam: 'bass', other: '1' })
+      expect(lastListParams()).toMatchObject({ family: 'bass,other', include_other: true })
+      // One summary chip for the whole family filter.
+      expect(wrapper.find('.fbar-chips').text()).toContain('Bass')
+      await openPanel(wrapper)
+      await wrapper
+        .findAll('.fpanel-actions button')
+        .find((b) => b.text() === 'Réinitialiser')
+        .trigger('click')
+      await flushPromises()
+      expect(routeState.route.query.fam).toBeUndefined()
+      expect(routeState.route.query.other).toBeUndefined()
+      const p = lastListParams()
+      expect(p.family).toBeUndefined()
+      expect(p.include_other).toBeUndefined()
+    })
+
+    it('keeps the contextual ?genre= raw-style chip working alongside the family filter', async () => {
+      const wrapper = await mountView({ genre: 'Tech House', fam: 'house' })
+      const p = lastListParams()
+      expect(p.genres).toBe('Tech House')
+      expect(p.family).toBe('house')
+      expect(wrapper.find('.fbar-chips').text()).toContain('Tech House')
+    })
+
+    it('head base count asks include_other=true and never drops below the rows shown with « Autre »', async () => {
+      // Server truth: 2 sets without « Autre », 3 with it.
+      apiMock.get.mockImplementation((url, cfg) => {
+        if (url === '/api/opinions/') return Promise.resolve({ data: opinionsResponse })
+        if (url === '/api/sets/' && cfg?.params?.limit === 1)
+          return Promise.resolve({ data: { total: cfg.params.include_other ? 3 : 2, items: [] } })
+        if (url === '/api/sets/') return Promise.resolve({ data: listResponse })
+        return Promise.resolve({ data: {} })
+      })
+      listResponse = { total: 3, items: [...makeItems(), { ...makeItems()[0], id: 9 }] }
+      const wrapper = await mountView({ other: '1' })
+      const base = apiMock.get.mock.calls.filter(
+        ([url, cfg]) => url === '/api/sets/' && cfg?.params?.limit === 1,
+      )
+      expect(base).toHaveLength(1)
+      expect(base[0][1].params).toEqual({ limit: 1, include_other: true })
+      const shown = wrapper.findAll('.st-row:not(.st-row--skel)').length
+      expect(shown).toBe(3)
+      expect(wrapper.find('.st-sub').text()).toBe('3 sets')
+    })
+
+    it('shows the dominant family badge (Autre grey, nothing when NULL), style chips kept', async () => {
+      listResponse = {
+        total: 3,
+        items: [
+          { ...makeItems()[0], genre_family: 'house' },
+          { ...makeItems()[1], genre_family: 'other' },
+          { ...makeItems()[0], id: 3, genre_family: null },
+        ],
+      }
+      const wrapper = await mountView()
+      const rows = wrapper.findAll('.st-row:not(.st-row--skel)')
+      const tag0 = rows[0].find('.col-genre .genre-tag')
+      expect(tag0.attributes('data-gfam')).toBe('house')
+      expect(tag0.text()).toBe('House')
+      expect(rows[0].find('.col-genre .style-tag').exists()).toBe(true)
+      const tag1 = rows[1].find('.col-genre .genre-tag')
+      expect(tag1.classes()).toContain('genre-tag--other')
+      expect(tag1.text()).toBe('Autre')
+      expect(rows[2].find('.genre-tag').exists()).toBe(false)
+      // The folded (< 860px) copy carries the same badge.
+      expect(rows[0].find('.st-genre-fold .genre-tag').exists()).toBe(true)
+    })
+  })
 })

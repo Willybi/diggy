@@ -18,6 +18,10 @@ import { defaultValue } from '../components/filters/criteria.js'
  *   toggle  'preview=1'     (false → absent)
  *   text    'label=drumcode' (trimmed; empty → absent)
  *
+ * Multi-param criteria (e.g. the C16 genre filter: fam / g / other) declare
+ * `params: [...]` with `serialize(value) → { param: string|undefined }` and
+ * `deserialize(query) → value` (the whole query object, not one raw value).
+ *
  * Text and range mutations debounce the URL write (250 ms); the other types
  * write immediately. Foreign query params are preserved.
  */
@@ -26,6 +30,29 @@ const DEBOUNCED_TYPES = new Set(['text', 'range'])
 
 function paramOf(criterion) {
   return criterion.param ?? criterion.key
+}
+
+function paramsOf(criterion) {
+  return criterion.params ?? [paramOf(criterion)]
+}
+
+/** Read a criterion's value from a query object (single or multi-param). */
+function readCriterion(criterion, query) {
+  if (criterion.params) return criterion.deserialize(query || {})
+  return deserializeValue(criterion, (query || {})[paramOf(criterion)])
+}
+
+/** Write a criterion's serialized param(s) into `query` (absent = default). */
+function writeCriterion(criterion, value, query) {
+  if (criterion.params) {
+    const out = criterion.serialize(value) || {}
+    for (const p of criterion.params) {
+      if (out[p] !== undefined) query[p] = out[p]
+    }
+    return
+  }
+  const s = serializeValue(criterion, value)
+  if (s !== undefined) query[paramOf(criterion)] = s
 }
 
 export function serializeValue(criterion, value) {
@@ -94,10 +121,10 @@ export function deserializeValue(criterion, raw) {
 export function useFilterState(criteria, { router, route, debounceMs = 250 }) {
   const state = reactive({})
   for (const c of criteria) {
-    state[c.key] = deserializeValue(c, (route.query || {})[paramOf(c)])
+    state[c.key] = readCriterion(c, route.query)
   }
 
-  const owned = new Set(criteria.map(paramOf))
+  const owned = new Set(criteria.flatMap(paramsOf))
 
   // The view's own route path at setup. Under <KeepAlive> a listing view stays
   // mounted when we open a detail page, so its route.query watcher would fire on
@@ -110,10 +137,7 @@ export function useFilterState(criteria, { router, route, debounceMs = 250 }) {
     for (const [k, v] of Object.entries(route.query || {})) {
       if (!owned.has(k)) query[k] = v
     }
-    for (const c of criteria) {
-      const s = serializeValue(c, state[c.key])
-      if (s !== undefined) query[paramOf(c)] = s
-    }
+    for (const c of criteria) writeCriterion(c, state[c.key], query)
     return query
   }
 
@@ -160,7 +184,7 @@ export function useFilterState(criteria, { router, route, debounceMs = 250 }) {
     (q) => {
       if (route.path !== ownPath) return
       for (const c of criteria) {
-        const next = deserializeValue(c, (q || {})[paramOf(c)])
+        const next = readCriterion(c, q)
         if (JSON.stringify(state[c.key]) !== JSON.stringify(next)) state[c.key] = next
       }
     },

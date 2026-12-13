@@ -1,5 +1,7 @@
 """Genre schemas."""
 
+from typing import Optional
+
 from pydantic import BaseModel
 
 from .common import ArtistRef
@@ -136,3 +138,31 @@ class GenreRenameResponse(BaseModel):
     affected: int
 
     model_config = {"populate_by_name": True}
+
+
+class TaxonomyFamilyOut(BaseModel):
+    key: str
+    label: str
+    genre_count: int = 0
+
+
+class TaxonomySubGenreOut(BaseModel):
+    id: int
+    name: str
+    description: Optional[str] = None
+
+
+class TaxonomyGenreOut(BaseModel):
+    id: int
+    name: str
+    family: Optional[str] = None
+    category: Optional[str] = None
+    description: Optional[str] = None
+    sub_genres: list[TaxonomySubGenreOut] = []
+
+
+class GenreTaxonomyResponse(BaseModel):
+    """C16 public reference: families (display order) + Beatport genres."""
+
+    families: list[TaxonomyFamilyOut]
+    genres: list[TaxonomyGenreOut]

@@ -60,9 +60,9 @@
               <SegmentedFilter v-model="state.lib" :options="LIB_OPTIONS" />
             </div>
             <div class="flt-field flt-field--4">
-              <span class="flt-label">Styles</span>
+              <span class="flt-label">Genre</span>
               <div class="rd-styles-scroll">
-                <StyleMultiSelect v-model="state.genre" :options="genreOptions" />
+                <GenreFamilyFilter v-model="state.genres" />
               </div>
             </div>
             <div class="flt-field">
@@ -230,9 +230,9 @@
         <SegmentedFilter v-model="state.lib" :options="LIB_OPTIONS" variant="drawer" />
       </div>
       <div class="flt-field">
-        <span class="flt-label">Styles</span>
+        <span class="flt-label">Genre</span>
         <div class="rd-styles-scroll">
-          <StyleMultiSelect v-model="state.genre" :options="genreOptions" variant="drawer" />
+          <GenreFamilyFilter v-model="state.genres" variant="drawer" />
         </div>
       </div>
       <div class="flt-field">
@@ -283,7 +283,9 @@ import FilterDrawer from '../components/filters/FilterDrawer.vue'
 import SearchInput from '../components/filters/SearchInput.vue'
 import RangeSlider from '../components/filters/RangeSlider.vue'
 import CamelotSelect from '../components/filters/CamelotSelect.vue'
-import StyleMultiSelect from '../components/filters/StyleMultiSelect.vue'
+import GenreFamilyFilter from '../components/filters/GenreFamilyFilter.vue'
+import { genreFamilyCriterion, appendGenreParams } from '../components/filters/genreFamily.js'
+import { useGenreTaxonomy } from '../composables/useGenreTaxonomy.js'
 import ArtistTypeAhead from '../components/filters/ArtistTypeAhead.vue'
 import SegmentedFilter from '../components/filters/SegmentedFilter.vue'
 import ToggleChip from '../components/filters/ToggleChip.vue'
@@ -299,7 +301,6 @@ const BPM_MIN = 60
 const BPM_MAX = 200
 const YEAR_MIN = 1985
 const YEAR_MAX = 2026
-const GENRE_OPTIONS_MAX = 150
 // velocity is bounded 0..5 server-side; a value at/above this reads as "rising
 // fast" (R5) and stamps a ▲ on the Tendance ring only.
 const VELOCITY_HIGH = 1.5
@@ -308,6 +309,7 @@ const route = useRoute()
 const router = useRouter()
 const player = useAudioPlayer()
 const auth = useAuthStore()
+const taxonomy = useGenreTaxonomy()
 
 // ── Criteria (contract components/filters/criteria.js) — same set as Explorer ─
 
@@ -341,7 +343,7 @@ function toArray(raw) {
   return Array.isArray(raw) ? raw : [raw]
 }
 
-// Repeated query params (key/genre/artist_id are repeated in the URL, not
+// Repeated query params (key/artist_id are repeated in the URL, not
 // comma-joined) — vue-router serializes array values as repeats.
 const listSerialize = (v) => (Array.isArray(v) && v.length ? [...v] : undefined)
 const listDeserialize = (raw) => toArray(raw).map(String).filter(Boolean)
@@ -369,14 +371,9 @@ const criteria = [
         .map((k) => k.toUpperCase())
         .filter((k) => CAMELOT_KEYS.includes(k)),
   },
-  {
-    key: 'genre',
-    type: 'multi',
-    label: 'Style',
-    chipPerValue: true,
-    serialize: listSerialize,
-    deserialize: listDeserialize,
-  },
+  // C16 family → genre filter (URL fam / g / other) — replaces the raw-genre
+  // « Style » multi-select in the UI (the raw `genre` API param stays served).
+  genreFamilyCriterion({ getById: () => taxonomy.byId.value }),
   {
     key: 'artist_id',
     type: 'multi',
@@ -519,7 +516,7 @@ function buildSearchParams(skip) {
   if (bpmLo > BPM_MIN) p.set('bpm_min', String(bpmLo))
   if (bpmHi < BPM_MAX) p.set('bpm_max', String(bpmHi))
   for (const k of state.key) p.append('key', k)
-  for (const g of state.genre) p.append('genre', g)
+  appendGenreParams(p, state.genres)
   for (const a of state.artist_id) p.append('artist_id', String(a.id))
   if (state.lib === 'in') p.set('in_lib', 'true')
   if (state.lib === 'out') p.set('in_lib', 'false')
@@ -612,18 +609,9 @@ function dismissColdStart() {
   coldStartDismissed.value = true
 }
 
-// ── Style options (GET /api/catalog/genres) ─────────────────────────────────
-
-const genreOptions = ref([])
-
-async function fetchGenres() {
-  try {
-    const { data } = await api.get('/api/catalog/genres')
-    genreOptions.value = (data || []).slice(0, GENRE_OPTIONS_MAX)
-  } catch {
-    /* panel simply shows no style options */
-  }
-}
+// ── Canonical genre reference (GET /api/genres/taxonomy, once per session) ──
+// Feeds the filter's genre detail and the chip names; a failed load leaves the
+// filter on its static families.
 
 // ── Artist chips hydration from the URL (GET /api/artists/?ids=) ────────────
 
@@ -748,7 +736,7 @@ onMounted(() => {
     initialFetch: () => fetchPage(true),
     hydrate: (count) => fetchUpTo(count),
   })
-  fetchGenres()
+  taxonomy.load()
   hydrateArtists()
 })
 

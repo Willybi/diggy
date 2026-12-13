@@ -802,6 +802,13 @@ async def enrich_beatport_batch(
     # async gather (never gather session.execute on one Session — asyncpg wedges).
     # session is None for legacy callers → fall back to entry.artist everywhere.
     m2m_names = _load_m2m_artist_names(session, entries) if session is not None else {}
+    # C16 — genre taxonomy loaded ONCE before the gather too (no mid-gather
+    # SELECT on the shared Session); enrich_from_beatport would otherwise load it.
+    taxonomy = None
+    if session is not None:
+        from workers.genre_taxonomy import load_taxonomy_map
+
+        taxonomy = load_taxonomy_map(session)
 
     async def _enrich_one(entry):
         nonlocal enriched, not_found, errors, merged, skipped
@@ -830,7 +837,9 @@ async def enrich_beatport_batch(
             )
             if bp_track:
                 try:
-                    matched = enrich_from_beatport(entry, bp_track, s3=s3, session=session)
+                    matched = enrich_from_beatport(
+                        entry, bp_track, s3=s3, session=session, taxonomy=taxonomy
+                    )
                 except CatalogEntryMerged as m:
                     # X1/L2: entry duplicated an existing row (same beatport_id)
                     # and was folded into it — do NOT mark the dead row.

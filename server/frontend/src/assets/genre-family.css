@@ -1,0 +1,49 @@
+/* ── C16 canonical genre families · hue per family ──────────────────────────
+   Any element carrying [data-gfam="<family key>"] gets:
+     --th    the family hue (token, shared light/dark)
+     --gf-c  a chroma factor (1 = full family colour, 0 = grey)
+   Consumers build their colours from the tag tokens, e.g.
+     background: oklch(var(--tag-bg-l) calc(var(--tag-bg-c) * var(--gf-c)) var(--th));
+   Unknown / missing family = grey (never a stray hue 0 red).
+   Used by GenreTag (display) and GenreFamilyFilter (filter dots). */
+
+[data-gfam] {
+  --th: 0;
+  --gf-c: 0;
+}
+[data-gfam='house'] {
+  --th: var(--hue-house);
+  --gf-c: 1;
+}
+[data-gfam='techno'] {
+  --th: var(--hue-techno);
+  --gf-c: 1;
+}
+[data-gfam='trance'] {
+  --th: var(--hue-trance);
+  --gf-c: 1;
+}
+[data-gfam='bass'] {
+  --th: var(--hue-dnb);
+  --gf-c: 1;
+}
+[data-gfam='hard'] {
+  --th: var(--hue-hardcore);
+  --gf-c: 1;
+}
+[data-gfam='mainstage'] {
+  --th: var(--hue-mainstage);
+  --gf-c: 1;
+}
+[data-gfam='electronica'] {
+  --th: var(--hue-electronica);
+  --gf-c: 1;
+}
+[data-gfam='dj_tools'] {
+  --th: var(--hue-djtools);
+  --gf-c: var(--chroma-djtools);
+}
+[data-gfam='other'] {
+  --th: 0;
+  --gf-c: 0;
+}

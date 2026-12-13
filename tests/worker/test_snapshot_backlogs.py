@@ -189,6 +189,8 @@ class TestSnapshotBacklogs:
             "embeddings",
             "integrity",
             "coverage",
+            # C16 L7: canonical genre coverage (heavy block).
+            "genres",
             # AV14: timestamp of the last real integrity/coverage computation.
             "heavy_computed_at",
         }
@@ -816,6 +818,140 @@ class TestHeavyMetricsCarryForward:
         assert second["heavy_computed_at"] == first["heavy_computed_at"]
         assert second["coverage"] == first["coverage"]
         assert second["catalog"]["total"] == 1
+
+
+class TestGenreMetrics:
+    """C16 L7: additive heavy key ``genres`` (canonical genre coverage of the
+    visible catalog), computed on a heavy run, carried forward otherwise."""
+
+    def _seed(self, engine):
+        stamp = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        rows = [
+            dict(genre_source="beatport", genre_family="house"),
+            dict(genre_source="beatport", genre_family="techno"),
+            dict(genre_source="admin", genre_family="house", genre_forced=True),
+            dict(genre_source="model", genre_family="house", genre_model_at=stamp),
+            dict(genre_source="model", genre_family="other", genre_model_at=stamp),
+            dict(genre_model_at=stamp),  # evaluated, unclassified
+            dict(),  # never evaluated
+            dict(),  # never evaluated
+            # masked rows never count
+            dict(genre_source="beatport", hidden_reason="farm_fort"),
+            dict(hidden_reason="farm_fort"),
+        ]
+        with Session(engine) as s:
+            for i, kw in enumerate(rows):
+                s.add(CatalogEntry(title=f"G{i}", artist="A", normalized_key=f"g|{i}", **kw))
+            s.commit()
+
+    def test_computed_on_heavy_run(self, monitoring_task, fake_self):
+        self._seed(monitoring_task.engine)
+        result = monitoring_task.mod.snapshot_backlogs(fake_self)
+        assert result["genres"] == {
+            "beatport": 2,
+            "admin": 1,
+            "model_electronic": 1,
+            "model_other": 1,
+            "unclassified_evaluated": 1,
+            "never_evaluated": 2,
+            # C16 L8 counters (no set / artist seeded here).
+            "set_families": {"none": 0},
+            "artist_families": {"none": 0},
+        }
+
+    def test_empty_db_zeros(self, monitoring_task, fake_self):
+        result = monitoring_task.mod.snapshot_backlogs(fake_self)
+        genres = dict(result["genres"])
+        assert genres.pop("set_families") == {"none": 0}
+        assert genres.pop("artist_families") == {"none": 0}
+        assert set(genres.values()) == {0}
+
+    def test_family_dominance_counters(self, monitoring_task, fake_self):
+        # C16 L8: reliable ROOT sets and visible artists per dominant family.
+        from models import Artist, DJSet
+
+        with Session(monitoring_task.engine) as s:
+            root = DJSet(source="trackid", title="root", genre_family="house")
+            s.add(root)
+            s.flush()
+            s.add_all([
+                DJSet(source="trackid", title="root2", genre_family="house"),
+                DJSet(source="trackid", title="root3"),
+                DJSet(source="trackid", title="other", genre_family="other"),
+                # child and unreliable sets are not counted
+                DJSet(source="trackid", title="child", genre_family="techno",
+                      parent_set_id=root.id),
+                DJSet(source="trackid", title="bad", genre_family="techno",
+                      unreliable=True),
+                Artist(name="A1", normalized_name="a1", genre_family="techno"),
+                Artist(name="A2", normalized_name="a2"),
+                Artist(name="A3", normalized_name="a3", genre_family="techno",
+                       hidden_reason="farm_fort"),  # masked → not counted
+            ])
+            s.commit()
+        result = monitoring_task.mod.snapshot_backlogs(fake_self)
+        assert result["genres"]["set_families"] == {"house": 2, "other": 1, "none": 1}
+        assert result["genres"]["artist_families"] == {"techno": 1, "none": 1}
+
+    def test_l7_genres_block_without_families_is_recomputed(
+        self, monitoring_task, fake_self
+    ):
+        # Fresh pre-L8 snapshot carrying an L7 genres block: the block is
+        # recomputed alone (gains the counters), integrity/coverage stay carried.
+        now = datetime.now(timezone.utc)
+        stamp = (now - timedelta(hours=1)).isoformat()
+        marker = {"total": 999, "marker": True}
+        with Session(monitoring_task.engine) as s:
+            s.add(
+                MetricSnapshot(
+                    captured_at=now - timedelta(hours=1),
+                    payload={
+                        "integrity": {"artist_divergence": 1, "missing_m2m_link": 2},
+                        "coverage": marker,
+                        "genres": {"beatport": 42},
+                        "heavy_computed_at": stamp,
+                    },
+                )
+            )
+            s.commit()
+        result = monitoring_task.mod.snapshot_backlogs(fake_self)
+        assert result["coverage"] == marker
+        assert result["genres"]["beatport"] == 0
+        assert result["genres"]["set_families"] == {"none": 0}
+
+    def test_carried_forward_with_heavy_blocks(self, monitoring_task, fake_self):
+        first = monitoring_task.mod.snapshot_backlogs(fake_self)
+        self._seed(monitoring_task.engine)
+        second = monitoring_task.mod.snapshot_backlogs(fake_self)
+        assert second["heavy_computed_at"] == first["heavy_computed_at"]
+        assert second["genres"] == first["genres"]  # recopied, not recomputed
+
+    def test_missing_in_fresh_previous_is_computed_alone(
+        self, monitoring_task, fake_self
+    ):
+        # Pre-L7 snapshot (fresh integrity/coverage, no genres): the integrity/
+        # coverage blocks stay carried, only genres is computed.
+        now = datetime.now(timezone.utc)
+        stamp = (now - timedelta(hours=1)).isoformat()
+        marker = {"total": 999, "marker": True}
+        with Session(monitoring_task.engine) as s:
+            s.add(
+                MetricSnapshot(
+                    captured_at=now - timedelta(hours=1),
+                    payload={
+                        "integrity": {"artist_divergence": 1, "missing_m2m_link": 2},
+                        "coverage": marker,
+                        "heavy_computed_at": stamp,
+                    },
+                )
+            )
+            s.commit()
+        self._seed(monitoring_task.engine)
+        result = monitoring_task.mod.snapshot_backlogs(fake_self)
+        assert result["coverage"] == marker
+        assert result["heavy_computed_at"] == stamp
+        assert result["genres"]["beatport"] == 2
+        assert result["genres"]["never_evaluated"] == 2
 
 
 class TestRetentionPurge:

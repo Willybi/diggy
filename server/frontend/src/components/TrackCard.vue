@@ -43,7 +43,21 @@
 
     <div class="tk-tx">
       <span class="tk-title" :class="{ 'tk-title--id': isId }">{{ titleText }}</span>
-      <span v-if="showArtist" class="tk-artist">
+      <span v-if="showGenre" class="tk-meta">
+        <GenreTag :track="track" compact />
+        <span v-if="showArtist" class="tk-artist">
+          <template v-if="track.artists && track.artists.length">
+            <template v-for="(a, i) in track.artists" :key="a.id">
+              <span v-if="i > 0" class="tk-artist-sep">, </span>
+              <RouterLink :to="`/artist/${a.id}`" class="tk-artist-link" @click.stop>
+                {{ a.name }}
+              </RouterLink>
+            </template>
+          </template>
+          <template v-else>{{ track.artist }}</template>
+        </span>
+      </span>
+      <span v-else-if="showArtist" class="tk-artist">
         <template v-if="isId">non identifié</template>
         <template v-else-if="isUnresolved">{{ track.artist }}</template>
         <template v-else-if="track.artists && track.artists.length">
@@ -104,6 +118,8 @@ import Artwork from './Artwork.vue'
 import NavCover from './NavCover.vue'
 import AddToCollectionButton from './AddToCollectionButton.vue'
 import BeatportPlayButton from './BeatportPlayButton.vue'
+import GenreTag from './GenreTag.vue'
+import { canonicalGenre } from '../utils/genreFamilies.js'
 import { fmtBpm, fmtMs, fmtCue } from '../utils/format'
 
 const props = defineProps({
@@ -158,6 +174,11 @@ const showPlay = computed(() => props.track.has_preview && !props.state)
 const showBeatport = computed(
   () => !props.track.has_preview && props.track.beatport_id && !props.state,
 )
+
+// C16 canonical genre: a compact tag at the head of the second line (beside the
+// artists). Unclassified track → nothing (the card never showed raw genres).
+// Never on a special (id/unresolved) row.
+const showGenre = computed(() => !props.state && canonicalGenre(props.track) != null)
 
 const titleText = computed(() => (isId.value ? 'ID' : props.track.title))
 // id → empty cells (the track itself is unknown, no dashes);
@@ -356,6 +377,20 @@ function emitPlay() {
 .tk-title--id {
   font-family: var(--font-mono);
   color: var(--ink-3);
+}
+.tk-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-15);
+  min-width: 0;
+}
+.tk-meta > .genre-tag {
+  flex: 0 1 auto;
+  max-width: 60%;
+}
+.tk-meta > .tk-artist {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .tk-artist {
   font: 400 var(--fs-xs)/1.2 var(--font-ui);

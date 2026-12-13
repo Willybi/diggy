@@ -369,7 +369,7 @@ import TimeSeriesChart from '../charts/TimeSeriesChart.vue'
 import SparkLine from '../charts/SparkLine.vue'
 import StatTile from '../charts/StatTile.vue'
 import AdminIcon from './AdminIcon.vue'
-import { runStatusFr } from './adminLabels.js'
+import { runStatusFr, taskTypeFr } from './adminLabels.js'
 
 const SOURCES = [
   {
@@ -385,20 +385,6 @@ const SOURCES = [
     colorSoft: 'var(--chart-beatport-soft)',
   },
 ]
-
-const TASK_LABELS = {
-  enrich_catalog: 'Enrich Deezer',
-  enrich_beatport: 'Enrich Beatport',
-  crawl_radar: 'Crawl playlists',
-  crawl_single_playlist: 'Crawl playlist',
-  crawl_trackid_latest: 'Crawl TrackID',
-  backfill_trackid_sets: 'Backfill sets',
-  recrawl_incomplete_sets: 'Recrawl sets',
-  compute_trends: 'Tendances',
-  check_followed_artists: 'Artistes suivis',
-  link_set_artists: 'Artistes sets',
-  recompute_artist_cohort: 'Cohorte artistes',
-}
 
 // L4 split fetch: the instant status (fast) renders the whole zone, the
 // heavier time-series load independently — the chart sections carry their own
@@ -795,7 +781,7 @@ function fmtDayShort(ts) {
   return `${p(d.getDate())}/${p(d.getMonth() + 1)}`
 }
 function taskLabel(t) {
-  return TASK_LABELS[t] || t
+  return taskTypeFr(t)
 }
 // Map a run status to the shared .at-pill variant (D7).
 const STATUS_PILL = {

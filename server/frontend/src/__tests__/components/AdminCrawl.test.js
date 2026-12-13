@@ -113,4 +113,29 @@ describe('AdminCrawl', () => {
     const pills = wrapper.findAll('.at-table .at-pill').map((p) => p.text())
     expect(pills).toEqual(['Erreur', 'En cours'])
   })
+
+  // C16 L12 — les 2 tâches du genre canonique ont un libellé FR dans le filtre.
+  it('lists the C16 genre tasks with French labels in the type filter', async () => {
+    apiMock.get.mockResolvedValue(page([]))
+    const wrapper = mount(AdminCrawl)
+    await flushPromises()
+
+    const options = wrapper.findAll('.cr-select option')
+    const byValue = Object.fromEntries(options.map((o) => [o.attributes('value'), o.text()]))
+    expect(byValue.classify_genres).toBe('Classement des genres')
+    expect(byValue.genre_families).toBe('Familles de genres')
+
+    await wrapper.find('.cr-select').setValue('classify_genres')
+    await flushPromises()
+    expect(apiMock.get.mock.calls.at(-1)[1].params.task_type).toBe('classify_genres')
+  })
+
+  it('falls back to the French task label when a log has no target', async () => {
+    apiMock.get.mockResolvedValue(
+      page([{ ...successLog, id: 5, task_type: 'genre_families', source: null }]),
+    )
+    const wrapper = mount(AdminCrawl)
+    await flushPromises()
+    expect(wrapper.find('.at-table .at-id').text()).toBe('Familles de genres')
+  })
 })

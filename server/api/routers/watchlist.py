@@ -52,13 +52,15 @@ async def browse_playlists(
     genres: str | None = None,
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    include_other: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     user: User | None = Depends(get_current_user_optional),
 ):
     """All playlists in the system, with a `followed` flag for the current user.
 
     `genres` (CSV) filters to playlists whose dominant styles include a requested
-    genre (share >= threshold over the playlist's visible tracks — see browse)."""
+    genre (share >= threshold over the playlist's visible tracks — see browse).
+    `include_other` (C16, default false) hides the « mostly Autre » playlists."""
     return await watchlist_service.browse(
         db,
         _uid(user),
@@ -68,6 +70,7 @@ async def browse_playlists(
         ids=_parse_id_csv(ids),
         exclude_ids=_parse_id_csv(exclude_ids),
         genres=_parse_str_csv(genres),
+        include_other=include_other,
     )
 
 

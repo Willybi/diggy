@@ -28,7 +28,7 @@ from schemas import (
     SimilarSetOut,
     TrackIDSearchResult,
 )
-from services import set_service
+from services import genre_canonical_service, set_service
 from services.catalog_service import catalog_visible
 from services.genre_service import aggregate_top_genres, ensure_pillar_cache
 from services.opinion_sync import sync_set_opinion
@@ -128,9 +128,18 @@ async def list_sets(
     tracks_max: int | None = Query(None, ge=0),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    family: str | None = Query(None, max_length=200),
+    include_other: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     user: User | None = Depends(get_current_user_optional),
 ):
+    """C16: ``family`` (CSV of family keys, unknown → 400) filters on the set's
+    dominant family; ``include_other`` (default false) hides « mostly Autre »
+    sets — a ``family`` containing ``other`` is worth ``include_other=true``."""
+    try:
+        families = genre_canonical_service.parse_family_csv(family)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     return await set_service.list_sets(
         db,
         _uid(user),
@@ -149,6 +158,8 @@ async def list_sets(
         tracks_max=tracks_max,
         limit=limit,
         offset=offset,
+        families=families,
+        include_other=include_other,
     )
 
 
@@ -383,6 +394,7 @@ async def get_set_detail(
         channel_canonical=dj_set.channel_canonical,
         event_date=dj_set.event_date,
         tracklist_source=dj_set.tracklist_source,
+        genre_family=dj_set.genre_family,
     )
 
 

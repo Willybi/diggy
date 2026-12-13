@@ -16,10 +16,11 @@ from schemas import (
     GenreRenameIn,
     GenreRenameResponse,
     GenreSetListResponse,
+    GenreTaxonomyResponse,
     GenreTrackListResponse,
     RandomTrackResponse,
 )
-from services import genre_service
+from services import genre_canonical_service, genre_service
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(tags=["genres"])
@@ -27,6 +28,15 @@ log = logging.getLogger(__name__)
 
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
+
+
+@router.get("/taxonomy", response_model=GenreTaxonomyResponse)
+async def get_genre_taxonomy(db: AsyncSession = Depends(get_db)):
+    """C16 public reference of the canonical genres, to build the filters:
+    families in display order (key, French label, genre count) and the Beatport
+    genres with their sub-genres. Public (``/api/genres`` GET prefix of the JWT
+    middleware allowlist), served from the per-process taxonomy cache."""
+    return await genre_canonical_service.get_taxonomy(db)
 
 
 @router.get("/random-track", response_model=RandomTrackResponse)

@@ -324,6 +324,8 @@ class TestCronSchedulesMatchBeat:
             "workers.tasks.refresh_beatport_token",
             "workers.tasks.discover_playlists",
             "workers.tasks.ingest_beatport_charts",
+            "workers.tasks.classify_new_genres",
+            "workers.tasks.recompute_genre_families",
         }
 
     def test_refresh_token_beat_entry_and_route(self):
