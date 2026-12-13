@@ -16,6 +16,8 @@ Services raise LookupError (404) or ValueError (400), never HTTPException.
 :class:`GenreConflictError` maps to 409 (Beatport genre without « forcer »).
 """
 
+import json
+import logging
 from datetime import datetime, timezone
 
 from sqlalchemy import case, func, literal, or_, select
@@ -26,6 +28,13 @@ from workers.genre_families import FAMILY_LABELS, FAMILY_ORDER, OTHER
 from workers.genre_taxonomy import load_taxonomy_rows
 
 FAMILY_KEYS = frozenset(FAMILY_ORDER)
+
+logger = logging.getLogger(__name__)
+
+# Tracks per canonical family, shown next to each filter box. A global
+# aggregate (one GROUP BY on the indexed genre_family), cached in Redis.
+FAMILY_TRACK_COUNTS_KEY = "genres:family_track_counts"
+FAMILY_TRACK_COUNTS_TTL = 3600
 
 # Display fields of a track's canonical genre (CatalogEntryOut).
 GENRE_DISPLAY_FIELDS = (
@@ -198,9 +207,50 @@ async def genre_blocks_for_ids(db: AsyncSession, catalog_ids) -> dict[int, dict]
 # ── Public taxonomy ──────────────────────────────────────────────────────────
 
 
-async def get_taxonomy(db: AsyncSession) -> dict:
-    """Families (display order, FR label, genre count) and genres with their
-    sub-genres, to build the filters. Served from the process taxonomy cache."""
+async def family_track_counts(db: AsyncSession, redis=None) -> dict[str, int]:
+    """``{family: classified track count}`` over shared, non-masked rows.
+
+    Aggregate only (accepted visibility residual, like the genre stats): the
+    filter boxes show it so a family with nothing in it does not surprise.
+    Cached ``FAMILY_TRACK_COUNTS_TTL`` in Redis, fail-open both ways.
+    """
+    if redis is not None:
+        try:
+            raw = await redis.get(FAMILY_TRACK_COUNTS_KEY)
+        except Exception as exc:  # fail-open: Redis down → recompute
+            logger.warning("family track counts cache read skipped: %s", exc)
+            raw = None
+        if raw:
+            try:
+                return {str(k): int(v) for k, v in json.loads(raw).items()}
+            except Exception:  # corrupt payload → recompute
+                pass
+
+    from models import CatalogEntry
+
+    rows = await db.execute(
+        select(CatalogEntry.genre_family, func.count())
+        .where(CatalogEntry.genre_family.is_not(None))
+        .where(CatalogEntry.scope == "shared")
+        .where(CatalogEntry.hidden_reason.is_(None))
+        .group_by(CatalogEntry.genre_family)
+    )
+    counts = {fam: int(n) for fam, n in rows.all()}
+
+    if redis is not None:
+        try:
+            await redis.setex(
+                FAMILY_TRACK_COUNTS_KEY, FAMILY_TRACK_COUNTS_TTL, json.dumps(counts)
+            )
+        except Exception as exc:  # fail-open
+            logger.warning("family track counts cache write skipped: %s", exc)
+    return counts
+
+
+async def get_taxonomy(db: AsyncSession, redis=None) -> dict:
+    """Families (display order, FR label, genre count, classified track count)
+    and genres with their sub-genres, to build the filters. Served from the
+    process taxonomy cache (+ Redis for the track counts)."""
     taxonomy = await load_taxonomy(db)
     rank = {f: i for i, f in enumerate(FAMILY_ORDER)}
 
@@ -236,8 +286,14 @@ async def get_taxonomy(db: AsyncSession) -> dict:
     counts: dict[str, int] = {}
     for g in genres:
         counts[g["family"]] = counts.get(g["family"], 0) + 1
+    track_counts = await family_track_counts(db, redis)
     families = [
-        {"key": f, "label": FAMILY_LABELS[f], "genre_count": counts.get(f, 0)}
+        {
+            "key": f,
+            "label": FAMILY_LABELS[f],
+            "genre_count": counts.get(f, 0),
+            "track_count": track_counts.get(f, 0),
+        }
         for f in FAMILY_ORDER
     ]
     return {"families": families, "genres": genres}

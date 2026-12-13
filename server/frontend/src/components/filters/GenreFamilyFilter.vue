@@ -20,6 +20,13 @@
             />
             <span class="gff-dot" aria-hidden="true"></span>
             <span class="gff-name">{{ fam.label }}</span>
+            <span
+              v-if="showCounts && fam.trackCount != null"
+              class="gff-count"
+              :class="{ 'gff-count--zero': !fam.trackCount }"
+              :title="`${fmtNum(fam.trackCount)} titres classés`"
+              >{{ fmtCount(fam.trackCount) }}</span
+            >
           </label>
           <button
             v-if="!familiesOnly && fam.genres.length"
@@ -86,6 +93,13 @@
             <span class="gff-dot" aria-hidden="true"></span>
             <span class="gff-name">{{ otherLabel }}</span>
             <span class="gff-hint">masqué par défaut</span>
+            <span
+              v-if="showCounts && otherCount != null"
+              class="gff-count"
+              :class="{ 'gff-count--zero': !otherCount }"
+              :title="`${fmtNum(otherCount)} titres classés`"
+              >{{ fmtCount(otherCount) }}</span
+            >
           </label>
         </div>
       </li>
@@ -116,6 +130,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useGenreTaxonomy } from '../../composables/useGenreTaxonomy.js'
 import { OTHER_FAMILY, FAMILY_LABELS } from '../../utils/genreFamilies.js'
 import { defaultGenreFilter } from './genreFamily.js'
+import { fmtNum } from '../../utils/format.js'
 import '../../assets/genre-family.css'
 
 const props = defineProps({
@@ -130,6 +145,18 @@ const { families, failed, load } = useGenreTaxonomy()
 
 const electronicFamilies = computed(() => families.value.filter((f) => f.key !== OTHER_FAMILY))
 const shownFamilies = computed(() => (props.otherOnly ? [] : electronicFamilies.value))
+const otherCount = computed(
+  () => families.value.find((f) => f.key === OTHER_FAMILY)?.trackCount ?? null,
+)
+// Classified-track counts per family, from the taxonomy: shown only in the full
+// (track) mode — Sets / Artistes filter on the item's dominant family, so a
+// track count there would mislead.
+const showCounts = computed(() => !props.familiesOnly && !props.otherOnly)
+const compact = new Intl.NumberFormat('fr-FR', { notation: 'compact', maximumFractionDigits: 1 })
+function fmtCount(n) {
+  return compact.format(n)
+}
+
 const otherLabel = computed(
   () => families.value.find((f) => f.key === OTHER_FAMILY)?.label || FAMILY_LABELS[OTHER_FAMILY],
 )
@@ -289,17 +316,57 @@ onMounted(async () => {
   color: var(--ink);
   cursor: pointer;
 }
+/* Token-drawn box (appearance:none): a native checkbox ignores the theme and
+   renders a bright white square in dark mode. Still a real <input> (a11y). */
 .gff-input {
   flex: none;
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-items: center;
   width: 15px;
   height: 15px;
   margin: 0;
-  accent-color: var(--accent);
+  border: 1.5px solid var(--line-2);
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
   cursor: pointer;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
 }
 .gff--drawer .gff-input {
   width: 18px;
   height: 18px;
+}
+.gff-input:hover:not(:disabled) {
+  border-color: var(--ink-3);
+}
+.gff-input::after {
+  content: '';
+  width: 45%;
+  height: 25%;
+  margin-top: -12%;
+  border: solid var(--on-accent);
+  border-width: 0 0 2px 2px;
+  transform: rotate(-45deg);
+  opacity: 0;
+}
+.gff-input:checked,
+.gff-input:indeterminate {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.gff-input:checked::after {
+  opacity: 1;
+}
+.gff-input:indeterminate::after {
+  width: 50%;
+  height: 0;
+  margin-top: 0;
+  border-width: 0 0 2px;
+  transform: none;
+  opacity: 1;
 }
 .gff-input:focus-visible {
   outline: 2px solid var(--accent);
@@ -307,6 +374,7 @@ onMounted(async () => {
 }
 .gff-input:disabled {
   cursor: default;
+  opacity: 0.55;
 }
 .gff-dot {
   width: 8px;
@@ -400,6 +468,16 @@ onMounted(async () => {
   font: 500 var(--fs-nano) var(--font-mono);
   color: var(--ink-3);
   opacity: 0.8;
+}
+.gff-count {
+  flex: none;
+  margin-left: auto;
+  font: 500 var(--fs-nano) var(--font-mono);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.gff-count--zero {
+  opacity: 0.6;
 }
 .gff-note {
   margin: 0;

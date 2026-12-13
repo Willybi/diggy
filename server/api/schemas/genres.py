@@ -144,6 +144,7 @@ class TaxonomyFamilyOut(BaseModel):
     key: str
     label: str
     genre_count: int = 0
+    track_count: int = 0
 
 
 class TaxonomySubGenreOut(BaseModel):

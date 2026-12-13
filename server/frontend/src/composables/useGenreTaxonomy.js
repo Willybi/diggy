@@ -12,14 +12,15 @@ import { FAMILY_ORDER, FAMILY_LABELS } from '../utils/genreFamilies.js'
  * genre detail) and `failed` is set; a later load() retries.
  *
  * Shape exposed:
- *   families  [{ key, label, genres: [{ id, name, family, subGenres: [{ id, name }] }] }]
+ *   families  [{ key, label, trackCount, genres: [{ id, name, family, subGenres: [{ id, name }] }] }]
+ *             trackCount = classified tracks of the family (null = unknown / fallback)
  *   byId      Map id → { id, name, family, kind: 'genre'|'sub_genre', parentId }
  *   loaded / failed  refs
  */
 
 const FALLBACK_FAMILIES = FAMILY_ORDER.map((key) => ({ key, label: FAMILY_LABELS[key] }))
 
-const rawFamilies = ref(null) // [{ key, label, genre_count }] from the API
+const rawFamilies = ref(null) // [{ key, label, genre_count, track_count }] from the API
 const rawGenres = ref([]) // [{ id, name, family, sub_genres }]
 const loaded = ref(false)
 const failed = ref(false)
@@ -30,6 +31,7 @@ const families = computed(() => {
   return base.map((f) => ({
     key: f.key,
     label: f.label || FAMILY_LABELS[f.key] || f.key,
+    trackCount: Number.isFinite(f.track_count) ? f.track_count : null,
     genres: rawGenres.value
       .filter((g) => g.family === f.key)
       .map((g) => ({

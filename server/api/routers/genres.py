@@ -1,7 +1,7 @@
 import logging
 
 from database import get_db
-from dependencies import get_current_user_optional, require_admin
+from dependencies import get_current_user_optional, get_redis, require_admin
 from dependencies import uid as _uid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from models import User
@@ -31,12 +31,15 @@ log = logging.getLogger(__name__)
 
 
 @router.get("/taxonomy", response_model=GenreTaxonomyResponse)
-async def get_genre_taxonomy(db: AsyncSession = Depends(get_db)):
+async def get_genre_taxonomy(
+    db: AsyncSession = Depends(get_db), redis=Depends(get_redis)
+):
     """C16 public reference of the canonical genres, to build the filters:
     families in display order (key, French label, genre count) and the Beatport
-    genres with their sub-genres. Public (``/api/genres`` GET prefix of the JWT
-    middleware allowlist), served from the per-process taxonomy cache."""
-    return await genre_canonical_service.get_taxonomy(db)
+    genres with their sub-genres, plus the classified track count per family.
+    Public (``/api/genres`` GET prefix of the JWT middleware allowlist), served
+    from the per-process taxonomy cache (track counts: Redis, 1 h)."""
+    return await genre_canonical_service.get_taxonomy(db, redis)
 
 
 @router.get("/random-track", response_model=RandomTrackResponse)

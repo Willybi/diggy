@@ -61,6 +61,30 @@ describe('GenreFamilyFilter', () => {
     }
   })
 
+  it('shows the classified-track count of each family (compact, « 0 » dimmed)', async () => {
+    apiMock.get.mockResolvedValue({
+      data: {
+        ...TAXONOMY,
+        families: [
+          { key: 'house', label: 'House', genre_count: 2, track_count: 120400 },
+          { key: 'techno', label: 'Techno', genre_count: 1, track_count: 0 },
+          { key: 'other', label: 'Autre', genre_count: 0, track_count: 950 },
+        ],
+      },
+    })
+    const wrapper = await mountFilter()
+    const count = (key) => wrapper.find(`[data-gfam="${key}"] .gff-count`)
+    expect(count('house').text()).toMatch(/^120,4\s?k$/)
+    expect(count('techno').text()).toBe('0')
+    expect(count('techno').classes()).toContain('gff-count--zero')
+    expect(count('other').text()).toBe('950')
+  })
+
+  it('hides the counts when the API gives none', async () => {
+    const wrapper = await mountFilter()
+    expect(wrapper.find('.gff-count').exists()).toBe(false)
+  })
+
   it('loads the taxonomy once per session', async () => {
     await mountFilter()
     await mountFilter()

@@ -569,6 +569,26 @@ class TestTaxonomy:
             {"id": tax["deep"], "name": "Deep Tech", "description": "Deeper"}
         ]
 
+    async def test_family_track_counts(self, client, db, fake_redis):
+        tax = await _taxonomy(db)
+        await _track(db, "H1", family="house", genre_id=tax["house"], source="beatport")
+        await _track(db, "H2", family="house", genre_id=tax["house"], source="beatport")
+        await _track(db, "P1", family="other", genre_id=tax["pop"], source="beatport")
+        await _track(db, "Masked", family="house", hidden_reason="farm_fort")
+        await _track(db, "Unclassified")
+        r = await client.get("/api/genres/taxonomy")
+        fam = {f["key"]: f for f in r.json()["families"]}
+        assert fam["house"]["track_count"] == 2  # masked row not counted
+        assert fam["other"]["track_count"] == 1
+        assert fam["techno"]["track_count"] == 0
+
+        # Cached: a new track does not move the count until the TTL expires.
+        await _track(db, "H3", family="house", genre_id=tax["house"], source="beatport")
+        r = await client.get("/api/genres/taxonomy")
+        fam = {f["key"]: f for f in r.json()["families"]}
+        assert fam["house"]["track_count"] == 2
+        assert await fake_redis.get("genres:family_track_counts")
+
     def test_allowlisted_in_jwt_middleware(self):
         from auth_middleware import _is_exempt
 
