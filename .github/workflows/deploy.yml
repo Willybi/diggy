@@ -145,8 +145,18 @@ jobs:
             docker compose build &&
             docker compose up -d --no-deps postgres &&
             docker compose run --rm -T api python -m alembic upgrade head &&
-            docker compose up -d &&
-            if git diff --name-only "$OLD_REV" HEAD | grep -q "^server/nginx/"; then
+            RETRIED=0 &&
+            for attempt in 1 2 3; do
+              if docker compose up -d; then break; fi;
+              if [ "$attempt" = "3" ]; then echo "docker compose up -d failed 3 times" >&2; exit 1; fi;
+              echo "up -d failed (worker_enrich likely still in its graceful drain stop, stop_grace_period 6m) -> retry in 60s";
+              RETRIED=1;
+              sleep 60;
+            done &&
+            if [ "$RETRIED" = "1" ]; then
+              echo "up -d was retried -> restart nginx (recreated upstreams)" &&
+              docker compose restart nginx;
+            elif git diff --name-only "$OLD_REV" HEAD | grep -q "^server/nginx/"; then
               echo "nginx config changed -> restart nginx (re-render templates via envsubst; a plain reload does NOT re-run envsubst)" &&
               docker compose restart nginx;
             else
