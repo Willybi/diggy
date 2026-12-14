@@ -287,8 +287,13 @@ services:
           # within ~5 days (Go RSS + object-metadata cache); host has ample free
           # RAM (~11G), so the tight cap was artificial. Takes effect on the next
           # deploy (up -d recreates the container; a plain restart does NOT
-          # re-read the limit). A weekly `restart minio` cron (Mon 00:30
-          # Europe/Paris) trims RSS as extra hygiene.
+          # re-read the limit). No leak (2026-12-14 cgroup memory.stat: ~360MiB
+          # anon; the rest is reclaimable page cache + inode cache filled by the
+          # background scanner), so the former weekly `restart minio` cron was
+          # removed that day. The scanner runs at `speed=slow`, set in MinIO's
+          # own persisted config (`mc admin config set <alias> scanner
+          # speed=slow`, NOT an env var here): it cut continuous disk reads
+          # ~4MB/s → ~1MB/s and CPU ~13% → ~5% of a core.
           memory: 3G
     command: server /data --console-address ":9001"
     environment:
@@ -298,8 +303,7 @@ services:
       # and runs harder as RSS approaches it, so an OOM-kill (hard cgroup limit)
       # becomes cheap GC pressure instead. MinIO RSS creeps up over ~a day (heap
       # not returned to the OS + the data-usage scanner walking ~190k objects)
-      # and settles near this ceiling rather than falling back — the weekly
-      # restart, not GOMEMLIMIT, is what actually trims it back down. 2700MiB
+      # and settles near this ceiling rather than falling back. 2700MiB
       # leaves ~300MiB for off-heap/goroutines under the 3G cap.
       GOMEMLIMIT: 2700MiB
     volumes:
