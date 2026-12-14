@@ -175,24 +175,23 @@ describe('ArtistCard body', () => {
     expect(noLib.find('.v-empty').exists()).toBe(true)
   })
 
-  it('renders genre tags as links to /style/:name', () => {
+  it('never renders the raw style tags (one global genre per artist)', () => {
     const wrapper = mount(ArtistCard, {
       props: { artist: makeArtist({ genres: [{ name: 'Techno', pillar: 'techno', depth: 0 }] }) },
     })
     const links = wrapper.findAllComponents(RouterLinkStub)
-    expect(links.map((l) => l.props('to'))).toContain('/style/Techno')
+    expect(links.map((l) => l.props('to'))).not.toContain('/style/Techno')
+    expect(wrapper.find('.style-tag').exists()).toBe(false)
   })
 
   it('always reserves the tags row so the grid does not dance when genres is empty', () => {
     const wrapper = mount(ArtistCard, { props: { artist: makeArtist({ genres: [] }) } })
     expect(wrapper.find('.ac-genres').exists()).toBe(true)
-    // No genre links when genres is empty (the whole-card NavCover link is separate).
-    expect(wrapper.findAll('.ac-genre-link')).toHaveLength(0)
   })
 })
 
 describe('ArtistCard C16 family badge (opt-in)', () => {
-  it('shows the dominant family before the style tags when show-family is set', () => {
+  it('shows the dominant family as the only genre tag when show-family is set', () => {
     const wrapper = mount(ArtistCard, {
       props: { artist: makeArtist({ genre_family: 'techno' }), showFamily: true },
     })
@@ -200,8 +199,8 @@ describe('ArtistCard C16 family badge (opt-in)', () => {
     expect(tag.exists()).toBe(true)
     expect(tag.attributes('data-gfam')).toBe('techno')
     expect(tag.text()).toBe('Techno')
-    // The raw style tags stay.
-    expect(wrapper.findAll('.ac-genre-link')).toHaveLength(1)
+    // One global genre only: no raw style tag next to it.
+    expect(wrapper.findAll('.ac-genres > *')).toHaveLength(1)
   })
 
   it('renders « Autre » grey and nothing for a mixed / unknown artist', () => {

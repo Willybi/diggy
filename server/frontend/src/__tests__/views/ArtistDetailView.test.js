@@ -154,17 +154,25 @@ describe('ArtistDetailView hero', () => {
     expect(wrapper.findAll('.hb-tile')).toHaveLength(0)
   })
 
-  it('dedupes genres by visible label (StyleTag truncates at « / »)', async () => {
-    // « Dance » and « Dance / Pop » both display as « Dance » → a single chip.
+  it('shows the dominant family as the single hero genre (no raw styles)', async () => {
     const wrapper = await mountView(
       makeArtist({
+        genre_family: 'house',
         genres: [
           { name: 'Dance', pillar: 'pop', depth: 1 },
-          { name: 'Dance / Pop', pillar: 'pop', depth: 2 },
+          { name: 'Techno', pillar: 'techno', depth: 0 },
         ],
       }),
     )
-    expect(wrapper.findAll('.tag-link')).toHaveLength(1)
+    const tags = wrapper.findAll('.hero-genres .genre-tag')
+    expect(tags).toHaveLength(1)
+    expect(tags[0].attributes('data-gfam')).toBe('house')
+    expect(wrapper.find('.hero-genres .style-tag').exists()).toBe(false)
+  })
+
+  it('hides the hero genre row for a mixed / unknown artist', async () => {
+    const wrapper = await mountView(makeArtist({ genre_family: null }))
+    expect(wrapper.find('.hero-genres').exists()).toBe(false)
   })
 
   it('cycles the available covers to fill the 12 banner tiles', async () => {

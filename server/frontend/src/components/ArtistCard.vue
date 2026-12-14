@@ -88,23 +88,15 @@
     <div class="ac-body">
       <div class="ac-name">{{ stripDisambiguationNumber(artist.name) }}</div>
       <div class="ac-genres">
-        <!-- C16 dominant canonical family (opt-in, Artistes listing) — nothing
-             when mixed / unknown; « Autre » renders grey. -->
+        <!-- C16: ONE global genre per artist — its dominant canonical family
+             (opt-in, Artistes listing). Nothing when mixed / unknown; « Autre »
+             renders grey. The raw style tags are no longer shown here. -->
         <GenreTag
           v-if="showFamily && artist.genre_family"
           class="ac-family"
           :track="{ genre_family: artist.genre_family }"
           compact
         />
-        <RouterLink
-          v-for="g in displayGenres"
-          :key="g.name"
-          class="ac-genre-link"
-          :to="`/style/${encodeURIComponent(g.name)}`"
-          @click.stop
-        >
-          <StyleTag :name="g.name" :family="g.pillar" :depth="g.depth" />
-        </RouterLink>
       </div>
       <div class="ac-stats">
         <div class="ac-stat">
@@ -135,7 +127,6 @@ import api from '../utils/api.js'
 import { stripDisambiguationNumber } from '../utils/artistSplit.js'
 import { useAudioPlayer } from '../stores/audioPlayer'
 import { useOpinionsStore } from '../stores/opinions.js'
-import StyleTag from './StyleTag.vue'
 import GenreTag from './GenreTag.vue'
 import LikeDislike from './LikeDislike.vue'
 import AddToCollectionButton from './AddToCollectionButton.vue'
@@ -146,8 +137,7 @@ const props = defineProps({
   // Opt-in "add to a collection" icon (top-right, hover-revealed). The parent view
   // sets it to auth.isAuthenticated — a guest never sees it.
   collectible: { type: Boolean, default: false },
-  // Opt-in C16 dominant-family badge before the style tags (ArtistsView only, so
-  // the other hosts — Hub, Genre Detail… — keep their card unchanged).
+  // Opt-in C16 dominant-family badge (the card's only genre tag).
   showFamily: { type: Boolean, default: false },
 })
 
@@ -203,11 +193,6 @@ const initials = computed(() => {
   if (!words.length) return '?'
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase()
   return (words[0][0] + words[words.length - 1][0]).toUpperCase()
-})
-
-const displayGenres = computed(() => {
-  const genres = props.artist.genres || []
-  return genres.slice(0, 2)
 })
 
 const hasMosaic = computed(() => (props.artist.tracks_with_artwork || 0) >= 1)
@@ -589,22 +574,8 @@ function onCoverError(e) {
   min-height: 22px;
   overflow: hidden;
 }
-.ac-genre-link {
-  /* Lifted above the stretched NavCover (z-3) so the genre tag stays clickable. */
-  position: relative;
-  z-index: 4;
-  min-width: 0;
-  max-width: 50%;
-  flex: 0 1 auto;
-  text-decoration: none;
-  display: inline-flex;
-}
 .ac-family {
   flex: none;
-}
-.ac-genre-link :deep(.style-tag) {
-  min-width: 0;
-  max-width: 100%;
 }
 
 /* ---- stats ---- */
@@ -694,9 +665,6 @@ function onCoverError(e) {
     padding-left: 0;
     margin-left: 0;
     justify-content: center;
-  }
-  .ac-genre-link:nth-of-type(2) {
-    display: none;
   }
 }
 </style>
