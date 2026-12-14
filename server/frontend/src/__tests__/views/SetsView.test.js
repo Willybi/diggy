@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount, flushPromises, RouterLinkStub } from '@vue/test-utils'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mount, flushPromises, RouterLinkStub, enableAutoUnmount } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
@@ -130,6 +130,11 @@ async function mountView(query = {}) {
   await flushPromises()
   return wrapper
 }
+
+// Unmount each test's view: a still-mounted SetsView shares routeState with the
+// next test and its pending URL writes / refetches clobbered lastListParams()
+// (intermittent CI failures in the C16 family-filter block).
+enableAutoUnmount(afterEach)
 
 describe('SetsView', () => {
   beforeEach(() => {
