@@ -515,6 +515,7 @@ def _run_enrich_catalog_beatport(task, batch_size: int, *, genre_only: bool = Fa
                 from datetime import datetime, timezone
 
                 from workers.async_http import HttpPool, beatport_trends_reserve
+                from workers.beatport_scope import skip_non_electronic_enabled
                 from workers.enrichment import (
                     enrich_beatport_batch,
                     select_enrich_candidates,
@@ -541,6 +542,11 @@ def _run_enrich_catalog_beatport(task, batch_size: int, *, genre_only: bool = Fa
                             # work without touching the Deezer sweep.
                             order_by_priority=True,
                             priority_floor=_priority_floor(),
+                            # Release-watch tracks whose Deezer album genres are
+                            # all non-electronic are not searched (env switch).
+                            skip_out_of_scope=(
+                                not genre_only and skip_non_electronic_enabled()
+                            ),
                         )
                         progress["total"] = len(entries)
 

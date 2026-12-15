@@ -17,7 +17,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import redis as redis_lib
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, func, not_, or_, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import ObjectDeletedError
 from workers.async_http import BeatportHTTPError, BeatportStopError, DeezerHTTPError
@@ -92,6 +92,7 @@ def select_enrich_candidates(
     genre_only: bool = False,
     order_by_priority: bool = False,
     priority_floor: int | None = None,
+    skip_out_of_scope: bool = False,
 ) -> list:
     """Pick catalog entries to enrich, under a budget.
 
@@ -118,6 +119,12 @@ def select_enrich_candidates(
     fresh rows whose coalesced priority is below it are excluded. Retries (tiers
     2-3) are DELIBERATELY never floored nor re-ordered by priority — that would
     starve the 30/90-day re-scans.
+
+    ``skip_out_of_scope`` (Beatport drain only, default False → every other
+    caller unchanged): excludes, on EVERY tier, the release-watch rows whose
+    Deezer album genres are read and all non-electronic
+    (:func:`workers.beatport_scope.beatport_out_of_scope`). Mirrored by
+    ``count_enrich_backlog(skip_out_of_scope=True)``.
     """
     from models import CatalogEntry
     from models.base import array_is_empty
@@ -133,6 +140,10 @@ def select_enrich_candidates(
     # no API quota or CPU spent on undesirable rows. Mirrored by
     # count_enrich_backlog so the monitoring matches what the drain picks up.
     not_hidden = CatalogEntry.hidden_reason.is_(None)
+    if skip_out_of_scope:
+        from workers.beatport_scope import beatport_out_of_scope
+
+        not_hidden = and_(not_hidden, not_(beatport_out_of_scope()))
 
     # C12 — un-stamped (NULL) priority folds to the median baseline.
     priority_expr = func.coalesce(CatalogEntry.enrich_priority, PRIORITY_BASELINE)
@@ -193,6 +204,7 @@ def count_enrich_backlog(
     source: str,
     now: datetime,
     priority_floor: int | None = None,
+    skip_out_of_scope: bool = False,
 ) -> dict:
     """Count catalog entries by enrichment tier for ``source`` (deezer/beatport).
 
@@ -220,6 +232,12 @@ def count_enrich_backlog(
 
     Masked rows (``hidden_reason`` set) are excluded from EVERY bucket, mirroring
     :func:`select_enrich_candidates` which never selects them.
+
+    ``skip_out_of_scope`` mirrors the same flag of
+    :func:`select_enrich_candidates`: out-of-scope rows leave ``never_tried`` and
+    ``due_retry`` (the eligible tiers) for an additive ``out_of_scope`` bucket, so
+    never/due/out_of_scope/cooldown/abandoned still partition ``total_missing``.
+    Absent from the dict when the flag is off.
     """
     from models import CatalogEntry
 
@@ -256,14 +274,32 @@ def count_enrich_backlog(
         and_(attempts_col == 2, searched_col >= tier3_cutoff),
     )
 
-    return {
-        "never_tried": _count(*never_predicates),
-        "due_retry": _count(missing, due_retry),
+    in_scope: tuple = ()
+    out_of_scope = None
+    if skip_out_of_scope:
+        from workers.beatport_scope import beatport_out_of_scope
+
+        out_of_scope = beatport_out_of_scope()
+        in_scope = (not_(out_of_scope),)
+
+    counts = {
+        "never_tried": _count(*never_predicates, *in_scope),
+        "due_retry": _count(missing, due_retry, *in_scope),
         "cooldown": _count(missing, cooldown),
         "abandoned": _count(missing, attempts_col >= MAX_SEARCH_ATTEMPTS),
         "total_missing": _count(missing),
         "total_linked": _count(id_col.isnot(None)),
     }
+    if out_of_scope is not None:
+        # Rows the drain WOULD pick (never tried or due) but skips as out of scope.
+        # The priority floor only narrows never_tried; a floored-out never-tried
+        # row is in no bucket either way, so mirror the floor here too.
+        counts["out_of_scope"] = _count(
+            missing,
+            out_of_scope,
+            or_(and_(*never_predicates[1:]), due_retry),
+        )
+    return counts
 
 
 def not_recently_searched(searched_col, now: datetime):

@@ -433,6 +433,7 @@ def _run_snapshot_backlogs():
     )
     from models.base import array_is_empty
     from workers.beatport_drain import beatport_daily_capacity
+    from workers.beatport_scope import skip_non_electronic_enabled
     from workers.db import get_engine
     from workers.deezer_enrich import _fold
     from workers.enrichment import count_enrich_backlog
@@ -491,7 +492,12 @@ def _run_snapshot_backlogs():
         # EXACTLY the never-tried predicate the priority-floored drain would pick
         # up (beatport_id NULL + never searched + coalesce(enrich_priority,
         # PRIORITY_BASELINE) >= FLUX_BAND). This is a SIGNAL only — no action.
-        beatport_backlog = count_enrich_backlog(session, source="beatport", now=now)
+        beatport_backlog = count_enrich_backlog(
+            session,
+            source="beatport",
+            now=now,
+            skip_out_of_scope=skip_non_electronic_enabled(),
+        )
         flux_never_tried = count_enrich_backlog(
             session, source="beatport", now=now, priority_floor=FLUX_BAND
         )["never_tried"]
