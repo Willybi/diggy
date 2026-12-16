@@ -22,3 +22,4 @@ docs/prompts/
 # Local tool data artifacts (C9 hybrid eval: .npz > GitHub's 100 MB limit — never commit)
 worker/embedding_backfill/data_hybrid/
 worker/genre_backfill/data/
+worker/genre_classifier/data/

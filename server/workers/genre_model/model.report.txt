@@ -1,0 +1,37 @@
+== Genre classifier (C16 L5b) — rapport d'entraînement ==
+Entraînement A : 10000 titres Beatport, 46 genres ; labels hors taxonomie ignorés : 0
+Trous simulés (proba d'effacer une valeur présente) : {'bpm': 0.333, 'year': 0.468, 'knn': 0.012, 'deezer': 0.0}
+A, holdout Beatport (2000 titres) : genre  57.9% famille  73.7%
+Gold set : 320 réponses ; unsure 36 ; pas électro 47 ; Open Format 127 ; électro 110 ; nom inconnu 0 [] ; sans signaux exportés 1
+B entraîné sur 283 titres du gold set
+
+-- Électro / Autre, validation croisée lot ↔ lot --
+  lot 1 → lot 2 (n=167→116) juste sans seuil  85.3%
+    confiance ≥ 0.6 : couverture  93.1% (n=108) juste  88.9%
+    confiance ≥ 0.7 : couverture  87.1% (n=101) juste  91.1%
+    confiance ≥ 0.8 : couverture  73.3% (n=85) juste  96.5%
+    confiance ≥ 0.9 : couverture  54.3% (n=63) juste  95.2%
+  lot 2 → lot 1 (n=116→167) juste sans seuil  82.0%
+    confiance ≥ 0.6 : couverture  92.2% (n=154) juste  83.8%
+    confiance ≥ 0.7 : couverture  79.6% (n=133) juste  87.2%
+    confiance ≥ 0.8 : couverture  67.1% (n=112) juste  90.2%
+    confiance ≥ 0.9 : couverture  41.9% (n=70) juste  94.3%
+
+-- Genre fin / famille sur les réponses électro (n=109) --
+  seuil 0.3 : genre fin couverture  87.2% (n=95) juste  48.4% | famille couverture  99.1% (n=108) juste  56.5%
+  seuil 0.4 : genre fin couverture  72.5% (n=79) juste  51.9% | famille couverture  87.2% (n=95) juste  58.9%
+  seuil 0.5 : genre fin couverture  61.5% (n=67) juste  56.7% | famille couverture  72.5% (n=79) juste  62.0%
+  seuil 0.6 : genre fin couverture  55.0% (n=60) juste  61.7% | famille couverture  62.4% (n=68) juste  69.1%
+  seuil 0.7 : genre fin couverture  42.2% (n=46) juste  63.0% | famille couverture  52.3% (n=57) juste  71.9%
+  seuil 0.8 : genre fin couverture  31.2% (n=34) juste  67.6% | famille couverture  41.3% (n=45) juste  77.8%
+  seuil 0.9 : genre fin couverture  22.0% (n=24) juste  66.7% | famille couverture  31.2% (n=34) juste  82.4%
+
+-- Seuils proposés --
+  binary_min = 0.8 (cible 90 %, ≥ 10 titres) : cible atteinte
+  fine_min = 0.9 (cible 85 %, ≥ 10 titres) : CIBLE NON ATTEINTE — valeur la plus stricte de la grille
+  family_min = 0.9 (cible 85 %, ≥ 10 titres) : CIBLE NON ATTEINTE — valeur la plus stricte de la grille
+
+-- Décision (2026-12-16, William) --
+  binary_min = 0.8 (cible atteinte) ; fine_min = 1.01 (genre fin DÉSACTIVÉ pour le modèle :
+  67 % max sur le gold, cible 85 %) ; family_min = 0.9 (famille seule, 82 % justes / 31 % couverts).
+  Le genre fin ne vient que de Beatport ou d'un admin.
