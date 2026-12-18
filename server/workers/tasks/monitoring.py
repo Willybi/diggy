@@ -412,6 +412,82 @@ def snapshot_backlogs(self):
     return _run_snapshot_backlogs()
 
 
+def _community_tracklist_counts(session, now) -> dict:
+    """C14.c counters, mirroring the two tasks' own selections.
+
+    - ``youtube_sets`` / ``never_read``: the sets ``fetch_youtube_tracklists``
+      may read (YouTube, a video id, not virtual, a root or the child of a
+      virtual parent with no TrackID child — TrackID wins), and those of them
+      never read yet. Later re-reads (+2/+7/+90 d) are not a backlog.
+    - ``with_tracklist``: sets whose tracklist comes from the community.
+    - ``lines`` / ``lines_linked``: community lines, and those tied to a catalog
+      row.
+    - ``lines_to_link``: lines ``match_community_tracklists`` would pick up now
+      (unlinked, not an ID, split, never tried or tried before the re-link
+      cutoff) — the burn-down of the linking backlog.
+    """
+    from models import DJSet, SetTrack
+    from sqlalchemy import and_, exists, func, or_, select
+    from sqlalchemy.orm import aliased
+    from workers.tasks.yt_tracklists import COMMUNITY, _relink_days
+
+    parent = aliased(DJSet)
+    sibling = aliased(DJSet)
+    has_trackid_child = exists().where(
+        sibling.parent_set_id == DJSet.parent_set_id,
+        sibling.source == "trackid",
+    )
+    readable = select(
+        func.count(DJSet.id),
+        func.count(DJSet.id).filter(DJSet.tracklist_checked_at.is_(None)),
+    ).outerjoin(parent, parent.id == DJSet.parent_set_id).where(
+        DJSet.source == "youtube",
+        DJSet.external_id.isnot(None),
+        DJSet.is_virtual.isnot(True),
+        or_(
+            DJSet.parent_set_id.is_(None),
+            and_(parent.is_virtual.is_(True), ~has_trackid_child),
+        ),
+    )
+    youtube_sets, never_read = session.execute(readable).one()
+
+    with_tracklist = (
+        session.execute(
+            select(func.count(DJSet.id)).where(DJSet.tracklist_source == COMMUNITY)
+        ).scalar()
+        or 0
+    )
+
+    cutoff = now - timedelta(days=_relink_days())
+    to_link = and_(
+        SetTrack.catalog_id.is_(None),
+        SetTrack.is_id.isnot(True),
+        SetTrack.raw_artist.isnot(None),
+        or_(
+            SetTrack.match_attempted_at.is_(None),
+            SetTrack.match_attempted_at < cutoff,
+        ),
+    )
+    lines, lines_linked, lines_to_link = session.execute(
+        select(
+            func.count(SetTrack.id),
+            func.count(SetTrack.catalog_id),
+            func.count(SetTrack.id).filter(to_link),
+        )
+        .join(DJSet, DJSet.id == SetTrack.set_id)
+        .where(DJSet.tracklist_source == COMMUNITY)
+    ).one()
+
+    return {
+        "youtube_sets": youtube_sets or 0,
+        "never_read": never_read or 0,
+        "with_tracklist": with_tracklist,
+        "lines": lines or 0,
+        "lines_linked": lines_linked or 0,
+        "lines_to_link": lines_to_link or 0,
+    }
+
+
 def _run_snapshot_backlogs():
     from sqlalchemy import and_, case, delete, func, not_, or_, select, update
     from sqlalchemy.orm import Session
@@ -483,6 +559,8 @@ def _run_snapshot_backlogs():
             ).scalar()
             or 0
         )
+
+        community = _community_tracklist_counts(session, now)
 
         # C12 (L8) — flux-vs-budget health signal on the Beatport source. The
         # daily live-set flux stamps fresh catalog rows at FLUX_BAND priority; if
@@ -871,6 +949,9 @@ def _run_snapshot_backlogs():
                 "eligible": emb_eligible,
                 "missing": emb_missing,
             },
+            # C14.c community tracklists of YouTube sets. Additive block — older
+            # snapshots don't carry it, the front keeps .get()/Number.isFinite.
+            "community_tracklists": community,
             # Observabilité L1 — X4 integrity counters + per-dimension coverage.
             # Read by the admin tab from the LATEST snapshot only (no curve), so
             # since AV14 they are recomputed every HEAVY_METRICS_INTERVAL_HOURS

@@ -21,7 +21,7 @@ const props = defineProps({
   // Small signed change, e.g. "+42". Colored by its leading sign.
   delta: { type: [String, Number], default: null },
   sublabel: { type: String, default: '' },
-  // Accent marker: neutral | deezer | beatport | embeddings | pos | neg | warn | accent
+  // Accent marker: neutral | deezer | beatport | embeddings | community | pos | neg | warn | accent
   tone: { type: String, default: 'neutral' },
 })
 
@@ -77,6 +77,9 @@ const deltaClass = computed(() => {
 }
 .tile--embeddings {
   --tile-accent: var(--chart-embeddings);
+}
+.tile--community {
+  --tile-accent: var(--chart-community);
 }
 .tile--pos {
   --tile-accent: var(--pos);

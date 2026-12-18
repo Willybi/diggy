@@ -187,6 +187,8 @@ class TestSnapshotBacklogs:
             "catalog",
             "albums",
             "embeddings",
+            # C14.c community tracklists of YouTube sets.
+            "community_tracklists",
             "integrity",
             "coverage",
             # C16 L7: canonical genre coverage (heavy block).
@@ -279,6 +281,68 @@ class TestSnapshotBacklogs:
     def test_task_has_no_autoretry(self, monitoring_task):
         # Loop-safe: a transient DB blip is retried next hour, never re-looped.
         assert monitoring_task.mod.snapshot_backlogs.autoretry_for == ()
+
+
+class TestCommunityTracklists:
+    """C14.c counters mirror the fetch / link tasks' own selections."""
+
+    def test_counts(self, monitoring_task, fake_self):
+        from models import SetTrack
+
+        now = datetime.now(timezone.utc)
+        old = now - timedelta(days=400)  # before the 365-day re-link cutoff
+        recent = now - timedelta(days=3)
+        with Session(monitoring_task.engine) as s:
+            # Readable YouTube sets: one never read, one read with a tracklist.
+            unread = DJSet(source="youtube", title="unread", external_id="v1")
+            read = DJSet(
+                source="youtube", title="read", external_id="v2",
+                tracklist_checked_at=now, tracklist_source="community",
+            )
+            # Not readable: no video id, virtual, child of a TrackID-backed parent.
+            no_id = DJSet(source="youtube", title="no id")
+            virtual = DJSet(source="youtube", title="v", external_id="v3",
+                            is_virtual=True)
+            vparent = DJSet(source="virtual", title="parent", is_virtual=True)
+            s.add_all([unread, read, no_id, virtual, vparent])
+            s.flush()
+            s.add_all([
+                DJSet(source="trackid", title="tid", parent_set_id=vparent.id),
+                DJSet(source="youtube", title="yt child", external_id="v4",
+                      parent_set_id=vparent.id),
+            ])
+            cat = CatalogEntry(artist="a", title="t", normalized_key="a|t")
+            s.add(cat)
+            s.flush()
+            s.add_all([
+                SetTrack(set_id=read.id, position=1, raw_artist="a",
+                         raw_title="t", catalog_id=cat.id),          # linked
+                SetTrack(set_id=read.id, position=2, raw_artist="b",
+                         raw_title="u"),                             # to link
+                SetTrack(set_id=read.id, position=3, raw_artist="c",
+                         raw_title="v", match_attempted_at=old),     # to link
+                SetTrack(set_id=read.id, position=4, raw_artist="d",
+                         raw_title="w", match_attempted_at=recent),  # parked
+                SetTrack(set_id=read.id, position=5, raw_title="ID",
+                         is_id=True),                                # ID
+                SetTrack(set_id=read.id, position=6, raw_title="unsplit"),
+            ])
+            s.commit()
+
+        result = monitoring_task.mod.snapshot_backlogs(fake_self)
+
+        assert result["community_tracklists"] == {
+            "youtube_sets": 2,
+            "never_read": 1,
+            "with_tracklist": 1,
+            "lines": 6,
+            "lines_linked": 1,
+            "lines_to_link": 2,
+        }
+
+    def test_empty_db(self, monitoring_task, fake_self):
+        result = monitoring_task.mod.snapshot_backlogs(fake_self)
+        assert set(result["community_tracklists"].values()) == {0}
 
 
 class TestIntegrityBlock:

@@ -227,6 +227,9 @@
      violet deezer (293), du vert beatport (165), de l'ambre BPM (60), du rose
      sets (20) et du magenta albums (330) (séparation ≫ 60°). */
   --chart-embeddings: oklch(0.6 0.15 230);
+  /* Tracklists communautaires YouTube (C14.c) — vert-jaune (hue ≈ 110), entre
+     l'ambre BPM (60) et le vert beatport (165), séparation ≥ 50° des deux. */
+  --chart-community: oklch(0.62 0.15 110);
   --chart-neutral: oklch(0.62 0.03 70);
   --chart-grid: oklch(0.905 0.008 88 / 0.7);
   --chart-axis: oklch(0.615 0.01 70);
@@ -301,6 +304,8 @@
   --chart-albums: oklch(0.7 0.16 330);
   /* Embeddings audio (C9.a) — cyan/azur éclairci pour le fond sombre. */
   --chart-embeddings: oklch(0.72 0.14 230);
+  /* Tracklists communautaires (C14.c) — vert-jaune éclairci pour le fond sombre. */
+  --chart-community: oklch(0.74 0.14 110);
   --chart-neutral: oklch(0.66 0.03 92);
   --chart-grid: oklch(0.33 0.014 262 / 0.7);
   --chart-axis: oklch(0.595 0.012 92);

@@ -102,6 +102,14 @@ function sampleStatusResponse() {
           catalog: { total: 6120, bpm_missing: 800 },
           albums: { missing_cover: 120, missing_meta: 80, total: 500 },
           embeddings: { covered: 600, eligible: 1000, missing: 400 },
+          community_tracklists: {
+            youtube_sets: 5000,
+            never_read: 3000,
+            with_tracklist: 500,
+            lines: 9000,
+            lines_linked: 900,
+            lines_to_link: 7777,
+          },
           coverage: sampleCoverage(),
         },
       },
@@ -141,6 +149,7 @@ function sampleSeriesResponse() {
       catalog: { total: cat, bpm_missing: bpm },
       albums: { missing_cover: 120, missing_meta: 80, total: 500 },
       embeddings: { covered: embCovered, eligible: 1000, missing: 1000 - embCovered },
+      community_tracklists: { never_read: 3000, lines_to_link: 7000 },
     },
   })
   return {
@@ -261,6 +270,9 @@ describe('AdminMonitoring', () => {
     expect(contentLabels).toContain('Embeddings · à vectoriser')
     expect(contentLabels).toContain('BPM · à analyser')
     expect(contentLabels).toContain('Albums · métadonnées')
+    // C14.c: community tracklists (lines to link + unread YouTube videos).
+    expect(contentLabels).toContain('Tracklists · lignes à rattacher')
+    expect(contentLabels).toContain('YouTube · vidéos à lire')
 
     // C · Residual chart: album covers (C7/L8) + unreliable sets (C8).
     expect(residualLabels).toContain('Albums · covers manquantes')
@@ -269,6 +281,12 @@ describe('AdminMonitoring', () => {
     // C9.a: embeddings backlog surfaced as a tile (missing 400 + coverage %).
     expect(wrapper.text()).toContain('Embeddings à vectoriser')
     expect(wrapper.text()).toContain('60 % couverts')
+
+    // C14.c: community tracklist tiles (500 of 2000 read sets = 25 %, 900/9000 linked).
+    expect(wrapper.text()).toContain('Vidéos YouTube à lire')
+    expect(wrapper.text()).toContain('25 % des lues')
+    expect(wrapper.text()).toContain('Lignes de tracklist à rattacher')
+    expect(wrapper.text()).toContain('(10 %)')
 
     // C8: unreliable-sets count surfaced as a tile (42).
     expect(wrapper.text()).toContain('Sets non fiables')

@@ -104,6 +104,18 @@
             />
           </StatTile>
           <StatTile
+            label="Vidéos YouTube à lire"
+            :value="fmtInt(community.never_read)"
+            :sublabel="communityReadSub"
+            tone="community"
+          />
+          <StatTile
+            label="Lignes de tracklist à rattacher"
+            :value="fmtInt(community.lines_to_link)"
+            :sublabel="communityLinkSub"
+            tone="community"
+          />
+          <StatTile
             label="Covers albums manquantes"
             :value="fmtInt(albums.missing_cover)"
             sublabel="à rattraper"
@@ -212,8 +224,9 @@
         </div>
         <p class="mon-caption">
           Données dérivées à rattraper : les embeddings audio (C9) et le BPM partagent la même
-          tuyauterie (preview Deezer → analyse). Chaque courbe descend vers 0 à mesure du
-          rattrapage.
+          tuyauterie (preview Deezer → analyse) ; les tracklists communautaires des sets YouTube
+          (C14.c) se lisent sur YouTube puis se rattachent au catalogue. Chaque courbe descend vers
+          0 à mesure du rattrapage.
         </p>
         <div v-if="seriesLoading" class="state state--chart">Chargement des courbes…</div>
         <div v-else-if="seriesError" class="state state--chart">
@@ -445,6 +458,33 @@ const sets = computed(() => latest.value.sets || {})
 const catalog = computed(() => latest.value.catalog || {})
 const albums = computed(() => latest.value.albums || {})
 const embeddings = computed(() => latest.value.embeddings || {})
+const community = computed(() => latest.value.community_tracklists || {})
+
+// ── tracklists communautaires (C14.c) ── sous-titres des 2 tuiles.
+function pctOf(part, whole) {
+  if (!Number.isFinite(part) || !Number.isFinite(whole) || !whole) return null
+  return Math.round((part / whole) * 100)
+}
+const communityReadSub = computed(() => {
+  const c = community.value
+  if (!Number.isFinite(c.with_tracklist)) return 'tracklists communautaires'
+  const read =
+    Number.isFinite(c.youtube_sets) && Number.isFinite(c.never_read)
+      ? c.youtube_sets - c.never_read
+      : null
+  const pct = pctOf(c.with_tracklist, read)
+  return pct != null
+    ? `${fmtInt(c.with_tracklist)} avec tracklist (${pct} % des lues)`
+    : `${fmtInt(c.with_tracklist)} avec tracklist`
+})
+const communityLinkSub = computed(() => {
+  const c = community.value
+  if (!Number.isFinite(c.lines_linked)) return 'Deezer puis Beatport'
+  const pct = pctOf(c.lines_linked, c.lines)
+  return pct != null
+    ? `${fmtInt(c.lines_linked)} liées (${pct} %)`
+    : `${fmtInt(c.lines_linked)} liées`
+})
 
 // ── embeddings coverage (C9.a) ── instant % + climbing spark for the tile.
 const embCoveragePct = computed(() => {
@@ -557,6 +597,20 @@ const contentBurn = computed(() => {
   const meta = backlogPath((p) => p?.albums?.missing_meta)
   if (meta.length) {
     out.push({ label: 'Albums · métadonnées', color: 'var(--chart-albums)', points: meta })
+  }
+  // C14.c — tracklists communautaires : lignes à rattacher (trait plein) et
+  // vidéos jamais lues (teinte sets, même ordre de grandeur ~10k–50k).
+  const lines = backlogPath((p) => p?.community_tracklists?.lines_to_link)
+  if (lines.length) {
+    out.push({
+      label: 'Tracklists · lignes à rattacher',
+      color: 'var(--chart-community)',
+      points: lines,
+    })
+  }
+  const unread = backlogPath((p) => p?.community_tracklists?.never_read)
+  if (unread.length) {
+    out.push({ label: 'YouTube · vidéos à lire', color: 'var(--chart-sets)', points: unread })
   }
   return out
 })
