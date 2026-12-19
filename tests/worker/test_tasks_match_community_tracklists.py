@@ -554,6 +554,29 @@ class TestOutcomes:
             assert s.query(CatalogEntry).count() == 0
 
 
+    def test_key_conflict_is_stamped_not_linked(self, task_mod, tmp_path,
+                                                monkeypatch):
+        from models import CatalogEntry
+        from sqlalchemy.orm import Session
+        from utils import make_normalized_key
+
+        _install_matcher(monkeypatch, {"Farm": _deezer_match(444)})
+        pool = FakePool(deezer={"444": _deezer_hit(444, "Relax", "Farm", "GBNEW0000001")})
+
+        def seed(s):
+            sid = _add_set(s)
+            _add_line(s, sid, 1, "Farm", "Relax")
+            s.add(CatalogEntry(title="Relax", artist="Someone Else",
+                               normalized_key=make_normalized_key("Relax", "Farm"),
+                               isrc="USOTHER00001"))
+
+        stats, engine = _run(tmp_path, seed, pool)
+        assert _lines(engine)["Farm"] == (None, _naive(NOW))
+        assert stats["key_conflicts"] == 1
+        with Session(engine) as s:
+            assert s.query(CatalogEntry).count() == 1
+
+
 # ── Run guards ────────────────────────────────────────────────────────────────
 
 

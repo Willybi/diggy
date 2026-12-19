@@ -70,8 +70,9 @@ def catalog_entry_from_deezer(session, track_hit):
 
     Reuses ``_crawl_track`` unchanged: lookup by ISRC then ``normalized_key``,
     creation as a ``shared`` row, Deezer enrichment, artist + album links.
-    ``CrawlIsrcBlocked`` (net-new row with a blocked distributor ISRC) is NOT
-    caught: the caller treats the line as attempted-but-unlinked.
+    ``CrawlIsrcBlocked`` (net-new row with a blocked distributor ISRC) and
+    ``CrawlKeyConflict`` (the key belongs to another recording) are NOT caught:
+    the caller treats the line as attempted-but-unlinked.
     """
     from workers.tasks.artists import _crawl_track
 

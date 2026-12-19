@@ -2920,6 +2920,57 @@ class CrawlIsrcBlocked(Exception):
     caller counts it in ``isrc_blocked`` and records NO activity for the track."""
 
 
+class CrawlKeyConflict(Exception):
+    """Raised by :func:`_crawl_track` BEFORE any write when the hit's ISRC is
+    unknown to the catalog and the ``normalized_key`` fallback lands on a row
+    that is NOT the same recording: that row carries a DIFFERENT non-null ISRC
+    AND none of the hit's artists is credited on it (e.g. a 2026 « LOVRA & Noah
+    Loco – On My Mind » landing on Nick Martin's 2018 « On My Mind », whose key
+    still reads « on my mind - lovra »). A new row cannot be created either (the
+    key is UNIQUE), so the hit is left unlinked — invariant #4, better no link
+    than a wrong one. A reissue (different ISRC, same credited artist) is NOT a
+    conflict and keeps reusing the row."""
+
+
+def _hit_artist_names(hit):
+    names = []
+    artist_obj = hit.get("artist") if isinstance(hit.get("artist"), dict) else {}
+    if artist_obj.get("name"):
+        names.append(artist_obj["name"])
+    for c in hit.get("contributors") or []:
+        if isinstance(c, dict) and c.get("name"):
+            names.append(c["name"])
+    return names
+
+
+def _key_match_is_other_recording(session, entry, hit, isrc):
+    """True when a ``normalized_key`` match is a different recording (see
+    :class:`CrawlKeyConflict`). Pure read; never writes."""
+    from models import Artist, CatalogArtist
+    from sqlalchemy import select as sa_select
+    from workers.artist_names import punct_fold_key
+
+    if not isrc or not entry.isrc or entry.isrc.strip().upper() == isrc.strip().upper():
+        return False
+    hit_keys = {punct_fold_key(n) for n in _hit_artist_names(hit)} - {""}
+    if not hit_keys:
+        return False  # no usable artist signal (non-Latin) → keep the legacy reuse
+    row_names = [
+        r[0]
+        for r in session.execute(
+            sa_select(Artist.name)
+            .join(CatalogArtist, CatalogArtist.artist_id == Artist.id)
+            .where(CatalogArtist.catalog_id == entry.id)
+        ).all()
+    ]
+    row_keys = {punct_fold_key(n) for n in row_names} - {""}
+    if hit_keys & row_keys:
+        return False
+    flat = punct_fold_key(entry.artist or "")
+    padded = f" {flat} "
+    return not any(f" {k} " in padded for k in hit_keys)
+
+
 def _crawl_track(session, hit):
     """Create/enrich a catalog entry from a Deezer /track/{id} hit and link its
     artists. Returns (entry, created).
@@ -2963,6 +3014,8 @@ def _crawl_track(session, hit):
         entry = session.execute(
             sa_select(CatalogEntry).where(CatalogEntry.normalized_key == norm_key)
         ).scalar_one_or_none()
+        if entry is not None and _key_match_is_other_recording(session, entry, hit, isrc):
+            raise CrawlKeyConflict(f"{isrc} vs catalog {entry.id} ({entry.isrc})")
 
     created = False
     if entry is None:
@@ -3031,6 +3084,7 @@ async def _check_releases(engine, artist_ids, now):
         "catalog_created": 0,
         "crawl_errors": 0,
         "isrc_blocked": 0,
+        "key_conflicts": 0,
         "errors": 0,
         "album_genres_set": 0,
         "cohort_checked": 0,
@@ -3236,6 +3290,11 @@ async def _check_releases(engine, artist_ids, now):
                                 # written; no catalog row AND no link-only card.
                                 isrc_blocked = True
                                 stats["isrc_blocked"] += 1
+                            except CrawlKeyConflict:
+                                # Key collides with ANOTHER recording: nothing was
+                                # written, keep a link-only card (catalog_id NULL).
+                                entry, created = None, False
+                                stats["key_conflicts"] += 1
                             except IntegrityError:
                                 session.rollback()
                                 entry, created = None, False
@@ -3541,6 +3600,7 @@ def _run_check_followed_artists(task):
                 "catalog_created": 0,
                 "crawl_errors": 0,
                 "isrc_blocked": 0,
+                "key_conflicts": 0,
                 "sets_found": 0,
                 "errors": 0,
                 "album_genres_set": 0,
@@ -3565,6 +3625,7 @@ def _run_check_followed_artists(task):
                 stats["catalog_created"] = release_stats["catalog_created"]
                 stats["crawl_errors"] = release_stats["crawl_errors"]
                 stats["isrc_blocked"] = release_stats["isrc_blocked"]
+                stats["key_conflicts"] = release_stats.get("key_conflicts", 0)
                 stats["errors"] = release_stats["errors"]
                 stats["album_genres_set"] = release_stats["album_genres_set"]
                 stats["cohort_checked"] = release_stats["cohort_checked"]

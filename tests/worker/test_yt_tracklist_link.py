@@ -145,6 +145,56 @@ class TestDeezer:
         assert sync_session.execute(select(CatalogEntry)).first() is None
 
 
+    def _key_row(self, sync_session, artist_flat, isrc, m2m=()):
+        from utils import make_normalized_key
+
+        row = CatalogEntry(
+            title="On My Mind",
+            artist=artist_flat,
+            normalized_key=make_normalized_key("On My Mind", "LOVRA"),
+            isrc=isrc,
+        )
+        sync_session.add(row)
+        sync_session.flush()
+        for pos, name in enumerate(m2m):
+            a = Artist(name=name, normalized_name=name.lower())
+            sync_session.add(a)
+            sync_session.flush()
+            sync_session.add(CatalogArtist(catalog_id=row.id, artist_id=a.id, position=pos))
+        sync_session.flush()
+        return row
+
+    def _lovra_hit(self):
+        return _deezer_hit(
+            id=3921499351, title="On My Mind", isrc="GBKQU2633076",
+            artist={"id": 7391792, "name": "LOVRA"},
+            contributors=[{"name": "LOVRA"}, {"name": "Noah Loco"}],
+        )
+
+    def test_key_match_other_recording_raises(self, sync_session):
+        """Key fallback lands on another artist's recording (different ISRC,
+        hit artists not credited) → refused, nothing written."""
+        from workers.tasks.artists import CrawlKeyConflict
+
+        row = self._key_row(sync_session, "Nick Martin", "DEN061800936", m2m=["Nick Martin"])
+        with pytest.raises(CrawlKeyConflict):
+            link.catalog_entry_from_deezer(sync_session, self._lovra_hit())
+        assert sync_session.execute(select(CatalogEntry)).scalars().all() == [row]
+        assert row.deezer_id is None
+
+    def test_key_match_reissue_same_artist_reused(self, sync_session):
+        """Different ISRC but the hit artist is credited (reissue / version) →
+        the row is reused as before."""
+        row = self._key_row(sync_session, "Nick Martin & LOVRA", "DEN061800936")
+        entry, created = link.catalog_entry_from_deezer(sync_session, self._lovra_hit())
+        assert created is False and entry.id == row.id
+
+    def test_key_match_row_without_isrc_reused(self, sync_session):
+        row = self._key_row(sync_session, "Nick Martin", None)
+        entry, created = link.catalog_entry_from_deezer(sync_session, self._lovra_hit())
+        assert created is False and entry.id == row.id
+
+
 # ── Beatport ──────────────────────────────────────────────────────────────────
 
 

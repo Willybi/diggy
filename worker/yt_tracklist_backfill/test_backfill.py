@@ -434,3 +434,22 @@ def test_parser_lines_pull_and_input_exclusive():
     assert (args.pull, args.shard, args.limit, args.input) == (True, "1/3", 9, None)
     with pytest.raises(SystemExit):
         build_parser().parse_args(["lines", "--pull", "--input", "x.ndjson"])
+
+
+def test_export_import_records_excludes_none_by_default():
+    recs = [{"set_track_id": i, "status": s}
+            for i, s in enumerate(["deezer", "beatport", "skipped", "none", "error"])]
+    assert [r["status"] for r in bf.export_import_records(recs)] == ["deezer", "beatport", "skipped"]
+    assert [r["status"] for r in bf.export_import_records(recs, include_none=True)] == [
+        "deezer", "beatport", "skipped", "none"]
+
+
+def test_cmd_lines_export_writes_import_file(tmp_path):
+    bf.write_ndjson(str(tmp_path / bf.LINES_MATCHES_FILE),
+                    [{"set_track_id": 1, "status": "deezer"}, {"set_track_id": 2, "status": "none"}])
+    args = build_parser().parse_args(["--workdir", str(tmp_path), "lines", "--export"])
+    args.func(args)
+    out = bf.read_ndjson(str(tmp_path / bf.LINES_IMPORT_FILE))
+    assert [r["set_track_id"] for r in out] == [1]
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["lines", "--export", "--pull"])

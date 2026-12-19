@@ -1297,6 +1297,7 @@ class TestEmptyRun:
             "catalog_created": 0,
             "crawl_errors": 0,
             "isrc_blocked": 0,
+            "key_conflicts": 0,
             "sets_found": 0,
             "errors": 0,
             "album_genres_set": 0,

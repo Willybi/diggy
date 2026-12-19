@@ -43,7 +43,9 @@ PER SET, ONE transaction (atomic per set; the set row and its lines are locked
      ``beatport`` → ``catalog_entry_from_beatport`` then ``apply_line_link``. Each
      catalog creation runs in a SAVEPOINT: a failure costs its line only (left
      untouched, ``write_errors``). ``CrawlIsrcBlocked`` → the line is stamped
-     (``match_attempted_at``) but not linked (``isrc_blocked``).
+     (``match_attempted_at``) but not linked (``isrc_blocked``); same for
+     ``CrawlKeyConflict`` (the hit's key belongs to another recording,
+     ``key_conflicts``)
   3. ``none`` / ``skipped`` → ``match_attempted_at = now`` only. A line already
      attempted within ``RELINK_DAYS`` (365, like the task's eligibility) is NOT
      re-stamped (``already_attempted``): this is what makes a re-run write nothing.
@@ -115,6 +117,7 @@ _STAT_KEYS = (
     "attempted_skipped",
     "already_attempted",
     "isrc_blocked",
+    "key_conflicts",
     "created_entries",
     "errors_ignored",
     "write_errors",
@@ -258,7 +261,7 @@ async def _process_set(factory, set_id, records, *, apply, now, stats, sample):
     from models import DJSet, SetTrack
     from services.set_dedup_service import materialize_parent
     from sqlalchemy import select
-    from workers.tasks.artists import CrawlIsrcBlocked
+    from workers.tasks.artists import CrawlIsrcBlocked, CrawlKeyConflict
     from workers.yt_tracklist_link import apply_line_link, refresh_set_completion
 
     cutoff = now - timedelta(days=RELINK_DAYS)
@@ -321,6 +324,10 @@ async def _process_set(factory, set_id, records, *, apply, now, stats, sample):
             except CrawlIsrcBlocked:
                 st.match_attempted_at = now
                 local["isrc_blocked"] += 1
+                continue
+            except CrawlKeyConflict:
+                st.match_attempted_at = now
+                local["key_conflicts"] += 1
                 continue
             except Exception:
                 logger.warning(
@@ -409,6 +416,7 @@ def _print_report(stats, sample, apply):
     print(f"    attempted_none           : {stats['attempted_none']}  (cherchée, rien de validé → pointée)")
     print(f"    attempted_skipped        : {stats['attempted_skipped']}  (rien de cherchable → pointée)")
     print(f"    isrc_blocked             : {stats['isrc_blocked']}  (ISRC bloqué → pointée, non reliée)")
+    print(f"    key_conflicts            : {stats['key_conflicts']}  (clé d'un AUTRE enregistrement → pointée, non reliée)")
     print(f"    already_attempted        : {stats['already_attempted']}  (déjà pointée < {RELINK_DAYS} j, ignorée)")
     print(f"    stale_missing            : {stats['stale_missing']}  (ligne disparue)")
     print(f"    stale_linked             : {stats['stale_linked']}  (déjà reliée)")

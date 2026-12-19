@@ -131,14 +131,24 @@ python worker/yt_tracklist_backfill/backfill.py lines \
 #    avec Beatport en second recours (voir l'avertissement quota ci-dessous)
 python worker/yt_tracklist_backfill/backfill.py lines --input … --beatport --skip-build
 
+# 3. Export du fichier à écrire : SANS les none par défaut (voir ci-dessous)
+python worker/yt_tracklist_backfill/backfill.py lines --export
 # 3a. Dry-run de l'écriture (résout tout en base puis ROLLBACK, upload des pochettes neutralisé)
 ssh diggy-vps "cd /root/diggy && docker compose exec -T api python scripts/import_community_matches.py" \
-    < worker/yt_tracklist_backfill/data/lines_matches.ndjson
+    < worker/yt_tracklist_backfill/data/lines_import.ndjson
 # 3b. Relire les compteurs + l'échantillon de 30 liens, FAIRE UN DUMP PROD (docs/restore.md), puis :
 ssh diggy-vps "cd /root/diggy && docker compose exec -T api python scripts/import_community_matches.py --apply" \
-    < worker/yt_tracklist_backfill/data/lines_matches.ndjson
+    < worker/yt_tracklist_backfill/data/lines_import.ndjson
 # 3c. Re-dry-run : doit ne plus rien écrire (lignes en stale_linked / already_attempted)
 ```
+
+**Pourquoi exclure les `none`** : l'écriture pointe une ligne `none`
+(`match_attempted_at = now`), ce qui la sort pour 365 jours de la tâche de nuit ET
+des `--pull` suivants. Après une passe **Deezer seule**, ce serait lui retirer sa
+chance Beatport (environ la moitié des liens). `--export` ne garde donc que
+`deezer` / `beatport` / `skipped` ; `--export --include-none` ajoute les `none`, à
+réserver à la passe finale (après Beatport). Rejouer un export déjà écrit est sans
+effet (lignes en `stale_linked` / `already_attempted`).
 
 Fichiers de `data/` pour `lines` :
 
@@ -147,7 +157,8 @@ Fichiers de `data/` pour `lines` :
 | `lines_pull.ndjson` | lignes extraites de prod (écrasé à chaque `--pull`) |
 | `lines_input.ndjson` | la salve réellement envoyée au conteneur (après filtrage) |
 | `lines_matches.raw.ndjson` | sortie brute de la dernière salve |
-| `lines_matches.ndjson` | **cumul** des résultats de toutes les salves — c'est lui qu'on envoie au script OPS |
+| `lines_matches.ndjson` | **cumul** des résultats de toutes les salves (source de `--export`) |
+| `lines_import.ndjson` | sortie de `--export` — c'est lui qu'on envoie au script OPS |
 | `lines_done_set_ids.txt` | checkpoint : sets dont **toutes** les lignes ont un résultat hors `error` |
 | `lines_driver_stats.json` | compteurs du driver (dont la raison d'un arrêt Beatport) |
 

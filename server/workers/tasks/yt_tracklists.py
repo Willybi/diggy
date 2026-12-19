@@ -722,6 +722,7 @@ def _new_link_stats() -> dict:
         "none": 0,
         "skipped": 0,
         "isrc_blocked": 0,
+        "key_conflicts": 0,
         "version_rejected": 0,
         "errors": 0,
         "deferred_beatport": 0,
@@ -1091,7 +1092,7 @@ async def _write_link_batch(session_factory, outcomes, now, stats):
     """
     from models import DJSet, SetTrack
     from services.set_dedup_service import materialize_parent
-    from workers.tasks.artists import CrawlIsrcBlocked
+    from workers.tasks.artists import CrawlIsrcBlocked, CrawlKeyConflict
     from workers.tasks.catalog import _commit_batch_or_discard
     from workers.yt_tracklist_link import apply_line_link, refresh_set_completion
 
@@ -1101,6 +1102,7 @@ async def _write_link_batch(session_factory, outcomes, now, stats):
         "none": 0,
         "skipped": 0,
         "isrc_blocked": 0,
+        "key_conflicts": 0,
         "errors": 0,
         "deferred_beatport": 0,
         "created_entries": 0,
@@ -1133,6 +1135,11 @@ async def _write_link_batch(session_factory, outcomes, now, stats):
             except CrawlIsrcBlocked:
                 st.match_attempted_at = now
                 batch["isrc_blocked"] += 1
+                continue
+            except CrawlKeyConflict:
+                # The hit's key belongs to ANOTHER recording: attempted, unlinked.
+                st.match_attempted_at = now
+                batch["key_conflicts"] += 1
                 continue
             except Exception:
                 logger.warning(

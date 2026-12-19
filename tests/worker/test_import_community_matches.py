@@ -317,6 +317,31 @@ def test_isrc_blocked_is_stamped_not_linked(tmp_path, monkeypatch):
         assert s.query(CatalogEntry).count() == 0
 
 
+def test_key_conflict_is_stamped_not_linked(tmp_path):
+    """The hit's key belongs to ANOTHER recording (other ISRC, other artist):
+    the line is stamped, not linked, and the foreign row is left untouched."""
+    from models import CatalogEntry
+    from sqlalchemy.orm import Session
+    from utils import make_normalized_key
+
+    def seed(s, ids):
+        ids["set"] = _add_set(s)
+        ids["line"] = _add_line(s, ids["set"], 1, "Farm", "Relax")
+        s.add(CatalogEntry(title="Relax", artist="Someone Else",
+                           normalized_key=make_normalized_key("Relax", "Farm"),
+                           isrc="USOTHER00001"))
+
+    engine, url, ids = _db(tmp_path, seed)
+    stats, _ = _import(url, [
+        _rec(ids["line"], ids["set"], "Farm", "Relax", "deezer",
+             deezer_track=_deezer_hit(444, "Relax", "Farm", "GBNEW0000001")),
+    ], apply=True)
+    assert stats["key_conflicts"] == 1 and stats["linked_deezer"] == 0
+    assert _line(engine, ids["line"]) == (None, _naive(NOW))
+    with Session(engine) as s:
+        assert s.query(CatalogEntry).count() == 1
+
+
 # ── dry-run / idempotence ─────────────────────────────────────────────────────
 
 

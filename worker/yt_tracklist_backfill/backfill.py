@@ -458,6 +458,18 @@ LINES_RAW_FILE = "lines_matches.raw.ndjson"
 LINES_MATCHES_FILE = "lines_matches.ndjson"
 LINES_CHECKPOINT_FILE = "lines_done_set_ids.txt"
 LINES_STATS_FILE = "lines_driver_stats.json"
+LINES_IMPORT_FILE = "lines_import.ndjson"
+# Statuses sent to the OPS write by --export. ``none`` is left out by default: the
+# write would stamp ``match_attempted_at`` and park the line for 365 days, so a
+# Deezer-only pass would rob it of its Beatport second chance. ``error`` is never
+# exported (the OPS script ignores it anyway).
+EXPORT_STATUSES = ("deezer", "beatport", "skipped")
+
+
+def export_import_records(records, include_none=False):
+    """Records of ``lines_matches.ndjson`` to hand to ``import_community_matches``."""
+    keep = set(EXPORT_STATUSES) | ({"none"} if include_none else set())
+    return [r for r in records if r.get("status") in keep]
 
 # The nightly task's re-search window (tasks/yt_tracklists.DEFAULT_RELINK_DAYS).
 RELINK_DAYS = 365
@@ -865,8 +877,8 @@ def lines_match(workdir, input_path, args, *, driver=_run_lines_driver):
         new_records, stats, checkpointed=len(newly_done), pending=len(pending)
     )
     summary += (
-        f"Résultats ajoutés à {matches_path}. Écriture : "
-        f'ssh {SSH_HOST} "{build_import_command(False)}" < {matches_path}  '
+        f"Résultats ajoutés à {matches_path}. Écriture : lines --export (sans les none), puis "
+        f'ssh {SSH_HOST} "{build_import_command(False)}" < {os.path.join(workdir, LINES_IMPORT_FILE)}  '
         "(dry-run ; relire l'échantillon, DUMP PROD, puis le même avec --apply)\n"
     )
     return summary
@@ -875,6 +887,23 @@ def lines_match(workdir, input_path, args, *, driver=_run_lines_driver):
 def cmd_lines(args):
     workdir = os.path.abspath(args.workdir)
     os.makedirs(workdir, exist_ok=True)
+    if args.export:
+        matches_path = os.path.join(workdir, LINES_MATCHES_FILE)
+        if not os.path.exists(matches_path):
+            sys.exit(f"--export : {matches_path} introuvable (lancer une salve --input d'abord)")
+        records = read_ndjson(matches_path)
+        kept = export_import_records(records, include_none=args.include_none)
+        out = os.path.join(workdir, LINES_IMPORT_FILE)
+        write_ndjson(out, kept)
+        counts = {}
+        for r in kept:
+            counts[r["status"]] = counts.get(r["status"], 0) + 1
+        print(
+            f"[export] {len(kept)} enregistrement(s) sur {len(records)} → {out} {counts}"
+            + ("" if args.include_none else " (none exclus : ils restent éligibles pour Beatport)")
+        )
+        print(f'Dry-run : ssh {SSH_HOST} "{build_import_command(False)}" < {out}')
+        return
     if args.pull:
         try:
             shard = parse_shard(args.shard)
@@ -896,7 +925,7 @@ def cmd_lines(args):
         )
         return
     if not args.input:
-        sys.exit("lines : préciser --pull (extraction prod) ou --input <ndjson> (recherche)")
+        sys.exit("lines : préciser --pull (extraction prod), --input <ndjson> (recherche) ou --export")
     input_path = os.path.abspath(args.input)
     if not os.path.exists(input_path):
         sys.exit(f"--input introuvable : {input_path}")
@@ -958,6 +987,14 @@ def build_parser():
     step = lines.add_mutually_exclusive_group()
     step.add_argument("--pull", action="store_true", help=f"extraction prod lecture seule → {LINES_PULL_FILE}")
     step.add_argument("--input", help=f"NDJSON à chercher (un {LINES_PULL_FILE})")
+    step.add_argument(
+        "--export", action="store_true",
+        help=f"{LINES_MATCHES_FILE} → {LINES_IMPORT_FILE} pour le script OPS (sans les none par défaut)",
+    )
+    lines.add_argument(
+        "--include-none", dest="include_none", action="store_true",
+        help="--export : inclure les none (à réserver à la passe finale, après Beatport)",
+    )
     lines.add_argument(
         "--limit", type=int, default=0,
         help="--pull : lignes max, arrondi au set entier ; --input : lignes max de la salve (0 = tout)",
